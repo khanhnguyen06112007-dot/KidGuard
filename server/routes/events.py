@@ -28,6 +28,7 @@ from server.security import (
     scope_child_owned_query,
     write_audit_log,
 )
+from server.ws_manager import ws_manager
 
 router = APIRouter(tags=["events"])
 
@@ -152,13 +153,13 @@ def list_events(
 
 
 @router.delete("/children/{child_id}/data", response_model=WipeChildDataResponse)
-def wipe_child_data(
+async def wipe_child_data(
     child_id: int,
     request: Request,
     user: User = Depends(require_parent_or_admin),
     db: Session = Depends(get_db),
 ) -> WipeChildDataResponse:
-    """Nút 'Xóa toàn bộ dữ liệu của con tôi': xóa trên server và xếp lệnh wipe xuống Agent."""
+    """Nút 'Xóa toàn bộ dữ liệu của con tôi': xóa trên server và đẩy lệnh wipe xuống Agent."""
     child = get_authorized_child(db, user, child_id, write=True)
     now_utc = datetime.now(timezone.utc)
 
@@ -179,26 +180,41 @@ def wipe_child_data(
         .scalars()
         .all()
     )
-    wipe_payload = json.dumps(
-        {"reason": "parent_requested_wipe", "requested_at": now_utc.isoformat()},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    wipe_dict = {"reason": "parent_requested_wipe", "requested_at": now_utc.isoformat()}
+    wipe_payload = json.dumps(wipe_dict, sort_keys=True, separators=(",", ":"))
     device_ids: list[str] = []
+    wipe_cmds: list[Command] = []
     for dev in active_devices:
-        db.add(
-            Command(
-                device_id=dev.id,
-                child_id=child.id,
-                issued_by_user_id=user.id,
-                command_type="wipe_local_data",
-                payload_json=wipe_payload,
-                status="pending",
-            )
+        cmd = Command(
+            device_id=dev.id,
+            child_id=child.id,
+            issued_by_user_id=user.id,
+            command_type="wipe_local_data",
+            payload_json=wipe_payload,
+            status="pending",
         )
+        db.add(cmd)
+        wipe_cmds.append(cmd)
         device_ids.append(dev.id)
 
     db.commit()
+
+    # Đẩy ngay qua WebSocket nếu thiết bị đang online (< 5s)
+    for cmd in wipe_cmds:
+        db.refresh(cmd)
+        frame = {
+            "type": "command",
+            "command_id": cmd.id,
+            "command_type": cmd.command_type,
+            "payload": wipe_dict,
+            "created_at": cmd.created_at.isoformat(),
+        }
+        if await ws_manager.send_command(cmd.device_id, frame):
+            cmd.status = "delivered"
+            cmd.delivered_at = datetime.now(timezone.utc)
+            db.add(cmd)
+    if wipe_cmds:
+        db.commit()
 
     write_audit_log(
         db,

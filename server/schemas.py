@@ -421,3 +421,142 @@ class WipeChildDataResponse(BaseModel):
     deleted_commands: int
     queued_wipe_commands: int
     device_ids: list[str]
+
+
+# --- Commands, Requests & Reports ([K4.4]) ---
+
+
+class CommandCreateRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=36)
+    command_type: Literal["lock_now", "unlock", "add_15m", "wipe_local_data"]
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class CommandAckRequest(BaseModel):
+    status: Literal["executed", "failed"]
+
+
+class CommandOut(BaseModel):
+    id: int
+    device_id: str
+    child_id: int
+    issued_by_user_id: int | None
+    command_type: str
+    payload: dict[str, Any]
+    status: str
+    delivered_realtime: bool = False
+    created_at: datetime
+    delivered_at: datetime | None = None
+    executed_at: datetime | None = None
+
+
+class CommandListResponse(BaseModel):
+    items: list[CommandOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class ChildRequestCreate(BaseModel):
+    request_type: Literal["extra_time", "false_positive"]
+    subject: str | None = Field(default=None, max_length=255)
+    requested_minutes: int | None = Field(default=None, ge=5, le=120)
+    reason: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_request_fields(self) -> "ChildRequestCreate":
+        if self.request_type == "false_positive":
+            subj = (self.subject or "").strip()
+            if not subj:
+                raise ValueError(
+                    "Yêu cầu báo chặn nhầm bắt buộc ghi rõ tên miền hoặc ứng dụng."
+                )
+            if any(tok in subj for tok in _FORBIDDEN_SUBJECT_TOKENS):
+                raise ValueError(
+                    "Chỉ ghi tên miền hoặc tên ứng dụng, không gửi URL đầy đủ (NT2)."
+                )
+            if "." in subj:
+                self.subject = extract_second_level_domain(subj)
+            else:
+                self.subject = subj
+        else:
+            if self.requested_minutes is None:
+                self.requested_minutes = 15
+            if self.subject is not None:
+                self.subject = self.subject.strip() or None
+        self.reason = self.reason.strip()
+        return self
+
+
+class ChildRequestReview(BaseModel):
+    decision: Literal["approved", "rejected"]
+    parent_note: str = Field(default="", max_length=500)
+    grant_minutes: int | None = Field(default=None, ge=5, le=120)
+    auto_allow: bool = False
+
+
+class ChildRequestOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    child_id: int
+    device_id: str | None
+    request_type: str
+    subject: str | None
+    requested_minutes: int | None
+    reason: str
+    status: str
+    parent_note: str
+    reviewed_by_user_id: int | None
+    reviewed_at: datetime | None
+    created_at: datetime
+
+
+class ChildRequestListResponse(BaseModel):
+    items: list[ChildRequestOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class DailyUsageItem(BaseModel):
+    date: str
+    duration_sec: int
+    duration_minutes: float
+
+
+class WeeklyUsageItem(BaseModel):
+    week_start: str
+    duration_sec: int
+    duration_minutes: float
+
+
+class TopItem(BaseModel):
+    subject: str
+    duration_sec: int
+    count: int
+
+
+class BlockedSummary(BaseModel):
+    total_blocked: int
+    blocked_apps: int
+    blocked_domains: int
+    top_blocked_subjects: list[TopItem]
+
+
+class ChildReportResponse(BaseModel):
+    child_id: int
+    child_name: str
+    period_days: int
+    generated_at: datetime
+    today_usage_sec: int
+    today_usage_minutes: float
+    week_usage_sec: int
+    week_usage_minutes: float
+    daily_usage: list[DailyUsageItem]
+    weekly_usage: list[WeeklyUsageItem]
+    top_apps: list[TopItem]
+    top_domains: list[TopItem]
+    blocked_summary: BlockedSummary
+    pending_requests_count: int
+    recent_requests: list[ChildRequestOut]
