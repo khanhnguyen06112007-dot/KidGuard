@@ -13,6 +13,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -26,9 +27,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from server.config import get_settings
 from server.database import get_db
+from shared.constants import USER_ROLES
 
 if TYPE_CHECKING:
-    from server.models import User, UserSession
+    from server.models import Child, ChildRequest, Device, Policy, User, UserSession
 
 _NONCE_SIZE = 12
 _TAG_SIZE = 16
@@ -594,3 +596,190 @@ async def get_current_user(
 ) -> "User":
     """Dependency trả về người dùng đang đăng nhập sau khi đã kiểm tra phiên và CSRF."""
     return session.user
+
+
+# ==============================================================================
+# [K3.3] Phân quyền 3 vai trò (parent, child-view, admin) & Chống IDOR tầng SQL
+# ==============================================================================
+
+
+def require_roles(*allowed_roles: str) -> Callable[..., Any]:
+    """Tạo FastAPI dependency kiểm tra vai trò người dùng theo danh sách cho phép."""
+    if not allowed_roles:
+        raise ValueError("Phải chỉ định ít nhất một vai trò hợp lệ.")
+    invalid = set(allowed_roles) - set(USER_ROLES)
+    if invalid:
+        raise ValueError(f"Vai trò không hợp lệ: {sorted(invalid)}")
+    allowed_set = frozenset(allowed_roles)
+
+    async def _role_checker(user: "User" = Depends(get_current_user)) -> "User":
+        if user.role not in allowed_set:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Không đủ quyền thực hiện thao tác này.",
+            )
+        return user
+
+    return _role_checker
+
+
+require_parent_or_admin = require_roles("parent", "admin")
+require_admin = require_roles("admin")
+require_any_role = require_roles("parent", "child-view", "admin")
+
+
+def scope_children_query(stmt: Any, user: "User", write: bool = False) -> Any:
+    """Áp đặt điều kiện sở hữu bảng Child trực tiếp ở tầng truy vấn SQL (chống IDOR)."""
+    from server.models import Child
+
+    if user.role == "admin":
+        return stmt
+    if user.role == "parent":
+        return stmt.where(Child.parent_id == user.id)
+    if user.role == "child-view":
+        if write:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tài khoản child-view chỉ có quyền xem.",
+            )
+        return stmt.where(Child.child_user_id == user.id)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Vai trò tài khoản không hợp lệ.",
+    )
+
+
+def _not_found_or_forbidden(user: "User", resource_label: str) -> HTTPException:
+    if user.role == "admin":
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Không tìm thấy {resource_label}.",
+        )
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Không có quyền truy cập {resource_label} này.",
+    )
+
+
+def get_authorized_child(
+    db: Session,
+    user: "User",
+    child_id: int,
+    write: bool = False,
+) -> "Child":
+    """Lấy Child sau khi kiểm tra quyền sở hữu ở tầng SQL."""
+    from server.models import Child
+
+    stmt = scope_children_query(select(Child).where(Child.id == child_id), user, write=write)
+    child = db.execute(stmt).scalar_one_or_none()
+    if child is None:
+        raise _not_found_or_forbidden(user, "hồ sơ trẻ")
+    return child
+
+
+def get_authorized_device(
+    db: Session,
+    user: "User",
+    device_id: str,
+    write: bool = False,
+) -> "Device":
+    """Lấy Device sau khi JOIN Child và kiểm tra quyền sở hữu ở tầng SQL."""
+    from server.models import Child, Device
+
+    stmt = scope_children_query(
+        select(Device)
+        .join(Child, Device.child_id == Child.id)
+        .where(Device.id == device_id),
+        user,
+        write=write,
+    )
+    device = db.execute(stmt).scalar_one_or_none()
+    if device is None:
+        raise _not_found_or_forbidden(user, "thiết bị")
+    return device
+
+
+def get_authorized_policy(
+    db: Session,
+    user: "User",
+    policy_id: int,
+    write: bool = False,
+) -> "Policy":
+    """Lấy Policy sau khi JOIN Child và kiểm tra quyền sở hữu ở tầng SQL."""
+    from server.models import Child, Policy
+
+    stmt = scope_children_query(
+        select(Policy)
+        .join(Child, Policy.child_id == Child.id)
+        .where(Policy.id == policy_id),
+        user,
+        write=write,
+    )
+    policy = db.execute(stmt).scalar_one_or_none()
+    if policy is None:
+        raise _not_found_or_forbidden(user, "chính sách")
+    return policy
+
+
+def get_authorized_request(
+    db: Session,
+    user: "User",
+    request_id: int,
+    write: bool = False,
+) -> "ChildRequest":
+    """Lấy ChildRequest sau khi JOIN Child và kiểm tra quyền sở hữu ở tầng SQL."""
+    from server.models import Child, ChildRequest
+
+    stmt = scope_children_query(
+        select(ChildRequest)
+        .join(Child, ChildRequest.child_id == Child.id)
+        .where(ChildRequest.id == request_id),
+        user,
+        write=write,
+    )
+    req_obj = db.execute(stmt).scalar_one_or_none()
+    if req_obj is None:
+        raise _not_found_or_forbidden(user, "yêu cầu")
+    return req_obj
+
+
+def list_authorized_children(db: Session, user: "User") -> list["Child"]:
+    """Liệt kê hồ sơ trẻ mà người dùng được phép xem (lọc ở tầng SQL)."""
+    from server.models import Child
+
+    stmt = scope_children_query(select(Child).order_by(Child.id.asc()), user, write=False)
+    return list(db.execute(stmt).scalars().all())
+
+
+def list_authorized_devices(
+    db: Session,
+    user: "User",
+    child_id: int | None = None,
+) -> list["Device"]:
+    """Liệt kê thiết bị mà người dùng được phép xem (lọc ở tầng SQL)."""
+    from server.models import Child, Device
+
+    if child_id is not None:
+        get_authorized_child(db, user, child_id, write=False)
+
+    stmt = select(Device).join(Child, Device.child_id == Child.id)
+    if child_id is not None:
+        stmt = stmt.where(Device.child_id == child_id)
+    stmt = scope_children_query(stmt.order_by(Device.created_at.asc()), user, write=False)
+    return list(db.execute(stmt).scalars().all())
+
+
+def scope_child_owned_query(
+    stmt: Any,
+    model_cls: Any,
+    user: "User",
+    child_id: int | None = None,
+    write: bool = False,
+) -> Any:
+    """JOIN bảng Child và lọc sở hữu ở tầng SQL cho Event/AuditLog/Command/Request/Policy."""
+    from server.models import Child
+
+    scoped = stmt.join(Child, model_cls.child_id == Child.id)
+    if child_id is not None:
+        scoped = scoped.where(model_cls.child_id == child_id)
+    return scope_children_query(scoped, user, write=write)
