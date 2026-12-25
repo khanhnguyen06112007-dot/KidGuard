@@ -239,7 +239,7 @@ KidGuard/
 **Vai trò:** Nền tảng dự án, `OGK-Server`, Database, Bảo mật F5, API/WebSocket & Bộ dữ liệu phân loại tên miền.
 
 #### K1 — Khởi tạo dự án & Hạ tầng TLS
-- [ ] **[K1.1]** Thiết lập đúng cấu trúc thư mục dự án (mục 3), tạo `.gitignore` (chặn `.venv/`, `venv/`, `__pycache__/`, `.env`, `*.db`, `*.db-wal`, `*.db-shm`, `commit_msg.txt`, private key sinh cục bộ), `requirements.txt` (Python 3.11+) và `.env.example`.
+- [x] **[K1.1]** Thiết lập đúng cấu trúc thư mục dự án (mục 3), tạo `.gitignore` (chặn `.venv/`, `venv/`, `__pycache__/`, `.env`, `*.db`, `*.db-wal`, `*.db-shm`, `commit_msg.txt`, private key sinh cục bộ), `requirements.txt` (Python 3.11+) và `.env.example`.
 - [ ] **[K1.2]** Viết script `scripts/generate_certs.py` sinh CA tự ký & chứng chỉ máy chủ hỗ trợ **TLS 1.2+** cho môi trường phòng lab, đồng thời xuất mã băm **SHA-256 fingerprint** phục vụ Certificate Pinning ở Agent.
 
 #### K2 — Cơ sở dữ liệu (`SQLite WAL + SQLAlchemy`) & Mã hóa lưu trữ

@@ -1,0 +1,43 @@
+# === Moi truong ao Python ===
+.venv/
+venv/
+env/
+ENV/
+
+# === Cache / Build / Test ===
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# === Bien moi truong & Bi mat ===
+.env
+.env.local
+.env.*.local
+
+# === Co so du lieu cuc bo ===
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# === Chung chi & Khoa TLS sinh cuc bo (giu lai certs/README.md) ===
+certs/*.key
+certs/*.pem
+certs/*.crt
+certs/*.srl
+certs/*.json
+
+# === File tam commit & Log / IDE / OS ===
+commit_msg.txt
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

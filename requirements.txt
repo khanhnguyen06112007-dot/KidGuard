@@ -1,0 +1,29 @@
+# Python 3.11+ (da tuong thich Python 3.13)
+
+# === Server & API ===
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+sqlalchemy>=2.0.35
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.12
+jinja2>=3.1.4
+
+# === Bao mat & Ma hoa (F5) ===
+# Dung truc tiep argon2-cffi thay cho passlib (passlib loi module crypt bi go tu Python 3.13)
+argon2-cffi>=23.1.0
+cryptography>=43.0.0
+
+# === Agent (Windows Service, DNS Proxy, Tray UI) ===
+httpx>=0.27.2
+websockets>=13.1
+psutil>=6.1.0
+dnslib>=0.9.25
+pywin32>=308; sys_platform == "win32"
+pystray>=0.19.5
+pillow>=11.0.0
+
+# === Kiem thu ===
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
