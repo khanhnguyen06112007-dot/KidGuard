@@ -7,18 +7,43 @@ import binascii
 import hashlib
 import hmac
 import json
+import math
 import os
-from typing import Any
+import threading
+import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
 
+from argon2 import PasswordHasher, Type
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import HTTPException, status
+from sqlalchemy import select
 
 from server.config import get_settings
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from server.models import User
 
 _NONCE_SIZE = 12
 _TAG_SIZE = 16
 _KEY_SIZE = 32
 _TOKEN_PREFIX = "v1:"
+MIN_PASSWORD_LENGTH = 10
+
+_PASSWORD_HASHER = PasswordHasher(
+    time_cost=3,
+    memory_cost=65536,
+    parallelism=2,
+    hash_len=32,
+    salt_len=16,
+    type=Type.ID,
+)
+_DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash("KidGuardDummyTimingProtection#2026")
 
 
 class SecurityConfigError(RuntimeError):
@@ -122,3 +147,226 @@ def verify_secret_sha256(value: str, expected_hash: str) -> bool:
     """So sánh hằng thời gian giá trị thô với hash SHA-256 đã lưu."""
     actual = hash_secret_sha256(value)
     return hmac.compare_digest(actual, expected_hash)
+
+
+# ==============================================================================
+# [K3.1] Chính sách mật khẩu, Argon2id, khóa tạm 15 phút & Rate limit theo IP
+# ==============================================================================
+
+
+class PasswordPolicyError(ValueError):
+    """Ném ra khi mật khẩu không đáp ứng chính sách tối thiểu (F5)."""
+
+
+class AccountLockedError(RuntimeError):
+    """Ném ra khi tài khoản đang bị khóa tạm sau 5 lần đăng nhập sai liên tiếp."""
+
+    def __init__(self, locked_until: datetime, retry_after_sec: int) -> None:
+        self.locked_until = locked_until
+        self.retry_after_sec = max(retry_after_sec, 1)
+        super().__init__(
+            f"Tài khoản đang bị khóa tạm. Vui lòng thử lại sau {self.retry_after_sec} giây."
+        )
+
+
+def _ensure_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def validate_password_strength(password: str) -> None:
+    """Bắt buộc mật khẩu có độ dài tối thiểu 10 ký tự và không chỉ gồm khoảng trắng."""
+    if not isinstance(password, str) or not password.strip():
+        raise PasswordPolicyError("Mật khẩu không được để trống.")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise PasswordPolicyError(
+            f"Mật khẩu phải có tối thiểu {MIN_PASSWORD_LENGTH} ký tự."
+        )
+
+
+def hash_password(password: str) -> str:
+    """Kiểm tra chính sách độ dài rồi băm mật khẩu bằng Argon2id."""
+    validate_password_strength(password)
+    return _PASSWORD_HASHER.hash(password)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    """Xác minh mật khẩu với chuỗi băm Argon2id, trả về False nếu sai hoặc lỗi định dạng."""
+    if not password or not password_hash:
+        return False
+    try:
+        return _PASSWORD_HASHER.verify(password_hash, password)
+    except (VerifyMismatchError, InvalidHashError, VerificationError):
+        return False
+
+
+def password_needs_rehash(password_hash: str) -> bool:
+    """Kiểm tra chuỗi băm Argon2id có cần nâng cấp tham số hay không."""
+    try:
+        return _PASSWORD_HASHER.check_needs_rehash(password_hash)
+    except InvalidHashError:
+        return True
+
+
+def is_user_locked(
+    user: "User",
+    now: datetime | None = None,
+) -> tuple[bool, int]:
+    """Kiểm tra tài khoản có đang trong thời gian khóa tạm hay không."""
+    locked_until = _ensure_utc(user.locked_until)
+    if locked_until is None:
+        return False, 0
+    now_utc = _ensure_utc(now) or datetime.now(timezone.utc)
+    remaining = (locked_until - now_utc).total_seconds()
+    if remaining <= 0:
+        return False, 0
+    return True, math.ceil(remaining)
+
+
+def record_failed_login(
+    db: "Session",
+    user: "User",
+    now: datetime | None = None,
+) -> "User":
+    """Ghi nhận 1 lần đăng nhập sai; khóa tạm 15 phút khi đạt đủ 5 lần."""
+    settings = get_settings()
+    now_utc = _ensure_utc(now) or datetime.now(timezone.utc)
+    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    if user.failed_login_attempts >= settings.login_max_attempts:
+        user.locked_until = now_utc + timedelta(minutes=settings.login_lockout_minutes)
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def reset_failed_logins(db: "Session", user: "User") -> "User":
+    """Đặt lại bộ đếm đăng nhập sai và gỡ mốc khóa tạm sau khi đăng nhập đúng."""
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+def authenticate_user(
+    db: "Session",
+    email: str,
+    password: str,
+    now: datetime | None = None,
+) -> "User | None":
+    """Xác thực tài khoản người dùng với Argon2id, chống user enumeration và khóa tạm 15 phút."""
+    from server.models import User
+
+    normalized_email = (email or "").strip().lower()
+    now_utc = _ensure_utc(now) or datetime.now(timezone.utc)
+
+    user = db.execute(
+        select(User).where(User.email == normalized_email, User.is_active.is_(True))
+    ).scalar_one_or_none()
+
+    if user is None:
+        verify_password(password, _DUMMY_PASSWORD_HASH)
+        return None
+
+    locked, retry_after = is_user_locked(user, now=now_utc)
+    if locked:
+        locked_until = _ensure_utc(user.locked_until) or now_utc
+        raise AccountLockedError(locked_until=locked_until, retry_after_sec=retry_after)
+
+    if verify_password(password, user.password_hash):
+        changed = False
+        if (user.failed_login_attempts or 0) > 0 or user.locked_until is not None:
+            user.failed_login_attempts = 0
+            user.locked_until = None
+            changed = True
+        if password_needs_rehash(user.password_hash):
+            user.password_hash = _PASSWORD_HASHER.hash(password)
+            changed = True
+        if changed:
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        return user
+
+    # Nếu trước đó đã hết hạn khóa mà vẫn nhập sai, reset đếm mới tránh cộng dồn cũ
+    if user.locked_until is not None:
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+    record_failed_login(db, user, now=now_utc)
+    locked_now, retry_after_now = is_user_locked(user, now=now_utc)
+    if locked_now:
+        locked_until = _ensure_utc(user.locked_until) or now_utc
+        raise AccountLockedError(locked_until=locked_until, retry_after_sec=retry_after_now)
+    return None
+
+
+class IPRateLimiter:
+    """Bộ giới hạn tần suất theo IP dạng sliding-window (thread-safe)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check(
+        self,
+        scope: str,
+        client_ip: str,
+        limit: int,
+        window_sec: float = 60.0,
+        now: float | None = None,
+    ) -> tuple[bool, int]:
+        """Trả về (allowed, retry_after_sec) cho cặp (scope, client_ip)."""
+        ts = now if now is not None else time.monotonic()
+        cutoff = ts - window_sec
+        key = f"{scope}:{client_ip or 'unknown'}"
+
+        with self._lock:
+            bucket = self._buckets.setdefault(key, deque())
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+
+            if len(bucket) >= limit:
+                retry_after = max(math.ceil(window_sec - (ts - bucket[0])), 1)
+                return False, retry_after
+
+            bucket.append(ts)
+            return True, 0
+
+    def reset(self) -> None:
+        """Xóa toàn bộ bộ đếm rate limit (dùng khi kiểm thử)."""
+        with self._lock:
+            self._buckets.clear()
+
+
+ip_rate_limiter = IPRateLimiter()
+
+
+def enforce_ip_rate_limit(
+    client_ip: str,
+    scope: str = "api",
+    limit: int | None = None,
+    window_sec: float = 60.0,
+    limiter: IPRateLimiter = ip_rate_limiter,
+    now: float | None = None,
+) -> None:
+    """Ném HTTP 429 Too Many Requests kèm header Retry-After nếu IP vượt ngưỡng."""
+    effective_limit = limit if limit is not None else get_settings().rate_limit_per_minute
+    allowed, retry_after = limiter.check(
+        scope=scope,
+        client_ip=client_ip,
+        limit=effective_limit,
+        window_sec=window_sec,
+        now=now,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Quá nhiều yêu cầu từ địa chỉ IP này. Vui lòng thử lại sau.",
+            headers={"Retry-After": str(retry_after)},
+        )

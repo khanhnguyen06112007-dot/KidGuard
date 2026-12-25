@@ -259,7 +259,7 @@ KidGuard/
 - [x] **[K2.3]** Cài đặt tiện ích mã hóa **AES-GCM** cho trường nhạy cảm (khóa đọc từ biến môi trường, tuyệt đối không hardcode) và tác vụ nền tự động xóa sự kiện/dữ liệu quá **90 ngày** (F3, F5).
 
 #### K3 — Xác thực, Phân quyền & Bảo mật Web (F5)
-- [ ] **[K3.1]** Xác thực phụ huynh: băm mật khẩu bằng **Argon2id hoặc scrypt** (`passlib`/`argon2-cffi`), bắt buộc độ dài tối thiểu **10 ký tự**, khóa tạm **15 phút** sau **5 lần** nhập sai, giới hạn tần suất (rate limit) theo IP.
+- [x] **[K3.1]** Xác thực phụ huynh: băm mật khẩu bằng **Argon2id hoặc scrypt** (`passlib`/`argon2-cffi`), bắt buộc độ dài tối thiểu **10 ký tự**, khóa tạm **15 phút** sau **5 lần** nhập sai, giới hạn tần suất (rate limit) theo IP.
 - [ ] **[K3.2]** Quản lý phiên làm việc: Cookie gắn đủ cờ **`HttpOnly`**, **`Secure`**, **`SameSite=Lax`**; hạn phiên **12 giờ**; đăng xuất hủy phiên ngay phía máy chủ; cơ chế chống **CSRF** cho mọi thao tác ghi (`POST`/`PUT`/`PATCH`/`DELETE`).
 - [ ] **[K3.3]** Phân quyền **3 vai trò (`parent`, `child-view`, `admin`)**, bắt buộc kiểm tra quyền sở hữu ở **tầng truy vấn SQL** để chống **IDOR** (không chỉ ẩn nút ở giao diện).
 
