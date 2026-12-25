@@ -5,9 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from shared.constants import DOMAIN_CATEGORIES, is_nt6_exempt_domain
+from shared.constants import (
+    DOMAIN_CATEGORIES,
+    EVENT_TYPES,
+    extract_second_level_domain,
+    is_nt6_exempt_domain,
+)
 
 
 # --- Auth & Users ---
@@ -296,3 +301,123 @@ class AuditLogListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+# --- Heartbeat, Events & Wipe Data ([K4.3]) ---
+
+
+class PendingCommandOut(BaseModel):
+    id: int
+    command_type: str
+    payload: dict[str, Any]
+    created_at: datetime
+
+
+class HeartbeatRequest(BaseModel):
+    status: Literal["online", "active", "idle", "locked", "offline_sync"] = "online"
+    quota_used_sec: int = Field(default=0, ge=0, le=86400)
+    policy_version: int = Field(default=0, ge=0)
+    tray_ui_alive: bool = True
+    client_time: datetime | None = None
+
+
+class HeartbeatResponse(BaseModel):
+    device_id: str
+    server_time: datetime
+    latest_policy_version: int
+    policy_outdated: bool
+    heartbeat_interval_sec: int
+    clock_skew_sec: int | None = None
+    pending_commands: list[PendingCommandOut] = Field(default_factory=list)
+
+
+_FORBIDDEN_SUBJECT_TOKENS = ("://", "/", "\\", "?", "#", "&", "=", "\n", "\r")
+
+
+class EventIn(BaseModel):
+    idempotency_key: str = Field(min_length=4, max_length=128)
+    ts: datetime
+    device_id: str | None = Field(default=None, max_length=36)
+    child_id: int | None = None
+    type: str
+    subject: str = Field(min_length=1, max_length=255)
+    duration_sec: int = Field(default=0, ge=0, le=86400)
+    policy_id: int | None = None
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _clean_idem(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 4:
+            raise ValueError("idempotency_key quá ngắn (tối thiểu 4 ký tự).")
+        return cleaned
+
+    @field_validator("type")
+    @classmethod
+    def _validate_event_type(cls, v: str) -> str:
+        cleaned = v.strip()
+        if cleaned not in EVENT_TYPES:
+            raise ValueError(f"Loại sự kiện không hợp lệ: {v}")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_and_normalize_subject(self) -> "EventIn":
+        subj = self.subject.strip()
+        if not subj:
+            raise ValueError("subject không được để trống.")
+        if any(tok in subj for tok in _FORBIDDEN_SUBJECT_TOKENS):
+            raise ValueError(
+                "Cấm lưu URL đầy đủ hoặc đường dẫn tệp trong trường subject (NT2)."
+            )
+
+        if self.type in ("domain_query", "blocked_domain"):
+            self.subject = extract_second_level_domain(subj)
+        elif self.type in ("app_start", "app_stop", "blocked_app"):
+            if " - " in subj or len(subj) > 120:
+                raise ValueError(
+                    "Chỉ lưu tên ứng dụng, không lưu tiêu đề cửa sổ (NT2)."
+                )
+            self.subject = subj
+        else:
+            self.subject = subj
+        return self
+
+
+class EventBatchRequest(BaseModel):
+    events: list[EventIn] = Field(min_length=1, max_length=500)
+
+
+class EventBatchResponse(BaseModel):
+    accepted: int
+    duplicates_skipped: int
+    total_received: int
+
+
+class EventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    idempotency_key: str
+    ts: datetime
+    device_id: str
+    child_id: int
+    type: str
+    subject: str
+    duration_sec: int
+    policy_id: int | None
+
+
+class EventListResponse(BaseModel):
+    items: list[EventOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class WipeChildDataResponse(BaseModel):
+    child_id: int
+    deleted_events: int
+    deleted_requests: int
+    deleted_commands: int
+    queued_wipe_commands: int
+    device_ids: list[str]

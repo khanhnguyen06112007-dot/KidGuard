@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from server.config import get_settings
 from server.database import SessionLocal, init_db, retention_cleanup_loop
-from server.routes import audit, auth, enroll, policy
+from server.routes import audit, auth, enroll, events, heartbeat, policy
 from server.security import get_client_ip, ip_rate_limiter
 
 
@@ -74,6 +74,8 @@ def create_app() -> FastAPI:
     application.include_router(enroll.router)
     application.include_router(policy.router)
     application.include_router(audit.router)
+    application.include_router(heartbeat.router)
+    application.include_router(events.router)
     return application
 
 

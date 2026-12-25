@@ -137,3 +137,58 @@ def canonicalize_policy_payload(child_id: int, version: int, rules: dict) -> str
         "rules": rules,
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+# Các hậu tố công cộng 2 phần phổ biến để trích đúng tên miền cấp hai (eTLD+1 — NT2)
+MULTI_PART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "edu.vn",
+        "gov.vn",
+        "com.vn",
+        "org.vn",
+        "net.vn",
+        "ac.vn",
+        "int.vn",
+        "info.vn",
+        "pro.vn",
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "gov.uk",
+        "com.au",
+        "edu.au",
+        "gov.au",
+        "co.jp",
+        "or.jp",
+        "ac.jp",
+        "co.kr",
+        "com.sg",
+    }
+)
+
+
+def extract_second_level_domain(domain: str) -> str:
+    """Chuẩn hóa và trích tên miền cấp hai (eTLD+1); từ chối URL đầy đủ hoặc chuỗi sai."""
+    if not isinstance(domain, str):
+        raise ValueError("Tên miền phải là chuỗi ký tự.")
+    raw = domain.strip().lower()
+    if not raw:
+        raise ValueError("Tên miền không được để trống.")
+
+    forbidden = ("://", "/", "\\", "?", "#", "&", "=", ":", " ", "\t", "\n", "\r", "..")
+    if any(token in raw for token in forbidden):
+        raise ValueError(
+            "Chỉ được lưu tên miền cấp hai, cấm URL đầy đủ hoặc ký tự đường dẫn (NT2)."
+        )
+
+    cleaned = raw.strip(".")
+    labels = cleaned.split(".")
+    if len(labels) < 2 or any(not lbl for lbl in labels):
+        raise ValueError(f"Tên miền không hợp lệ: {domain}")
+
+    last_two = ".".join(labels[-2:])
+    if last_two in MULTI_PART_PUBLIC_SUFFIXES:
+        if len(labels) >= 3:
+            return ".".join(labels[-3:])
+        raise ValueError(f"Tên miền thiếu phần định danh chính: {domain}")
+    return last_two

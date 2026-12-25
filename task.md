@@ -266,7 +266,7 @@ KidGuard/
 #### K4 — Hệ thống REST API & WebSocket (`FastAPI + Uvicorn TLS`)
 - [x] **[K4.1]** Nhóm `/auth/*` & `/enroll`: đăng ký/đăng nhập/đăng xuất; phụ huynh tạo mã ghép **8 ký tự** (hạn 10 phút — điểm ghi nhận đồng ý theo Nghị định 13/2023); agent gửi mã + `device_fingerprint` nhận `device_id`, **access token 15 phút + refresh token**; endpoint refresh token và thu hồi thiết bị (revocation list khi gỡ thiết bị).
 - [x] **[K4.2]** Nhóm `/policy` & `/audit`: CRUD chính sách (quota ngày thường/cuối tuần, lịch tuần 7×48, app/miền, ngân sách nhóm app), tự tăng `policy_version`, ký toàn vẹn **HMAC-SHA256**, tự động ghi `audit_logs` (ai, lúc nào, IP, giá trị cũ/mới); endpoint `GET /audit` cho phép cả `parent` và `child-view` xem (NT5).
-- [ ] **[K4.3]** Nhóm `/heartbeat` & `/events`:
+- [x] **[K4.3]** Nhóm `/heartbeat` & `/events`:
   - `POST /heartbeat`: nhận trạng thái, quota đã dùng, `policy_version` hiện có; trả `policy_version` mới nhất và danh sách lệnh chờ (chu kỳ 60 giây).
   - `POST /events`: nhận lô sự kiện có kiểm tra **`idempotency_key`** chống đếm trùng; kiểm tra chặt `type` thuộc `{app_start, app_stop, domain_query, blocked_app, blocked_domain, quota_warning, locked, unlock_request, override_granted}` và `subject` **chỉ chứa tên ứng dụng hoặc tên miền cấp hai (cấm URL đầy đủ — NT2)**.
   - `DELETE /children/{child_id}/data`: phục vụ nút **`'Xóa toàn bộ dữ liệu của con tôi'`** — xóa sạch dữ liệu trên server đồng thời xếp lệnh `wipe_local_data` đẩy xuống agent.
