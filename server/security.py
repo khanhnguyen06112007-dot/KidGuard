@@ -9,6 +9,7 @@ import hmac
 import json
 import math
 import os
+import secrets
 import threading
 import time
 from collections import deque
@@ -19,15 +20,15 @@ from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import HTTPException, status
-from sqlalchemy import select
+from fastapi import Depends, HTTPException, Request, Response, status
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session, joinedload
 
 from server.config import get_settings
+from server.database import get_db
 
 if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
-
-    from server.models import User
+    from server.models import User, UserSession
 
 _NONCE_SIZE = 12
 _TAG_SIZE = 16
@@ -370,3 +371,226 @@ def enforce_ip_rate_limit(
             detail="Quá nhiều yêu cầu từ địa chỉ IP này. Vui lòng thử lại sau.",
             headers={"Retry-After": str(retry_after)},
         )
+
+
+# ==============================================================================
+# [K3.2] Quản lý phiên làm việc phía server (12h), Cookie bảo mật & Chống CSRF
+# ==============================================================================
+
+SESSION_COOKIE_NAME = "kidguard_session"
+CSRF_COOKIE_NAME = "kidguard_csrf"
+CSRF_HEADER_NAME = "X-CSRF-Token"
+CSRF_FORM_FIELD = "csrf_token"
+UNSAFE_HTTP_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def create_user_session(
+    db: Session,
+    user: "User",
+    ip_address: str = "",
+    user_agent: str = "",
+    now: datetime | None = None,
+) -> tuple[str, "UserSession"]:
+    """Tạo phiên đăng nhập mới phía máy chủ (hạn 12 giờ), trả về (raw_token, UserSession)."""
+    from server.models import UserSession
+
+    settings = get_settings()
+    now_utc = _ensure_utc(now) or datetime.now(timezone.utc)
+    raw_token = secrets.token_urlsafe(32)
+    csrf_token = secrets.token_urlsafe(32)
+
+    session_obj = UserSession(
+        session_token_hash=hash_secret_sha256(raw_token),
+        user_id=user.id,
+        csrf_token=csrf_token,
+        ip_address=(ip_address or "")[:64],
+        user_agent=(user_agent or "")[:255],
+        revoked=False,
+        created_at=now_utc,
+        expires_at=now_utc + timedelta(hours=settings.session_ttl_hours),
+    )
+    db.add(session_obj)
+    db.commit()
+    db.refresh(session_obj)
+    return raw_token, session_obj
+
+
+def get_active_session(
+    db: Session,
+    raw_session_token: str | None,
+    now: datetime | None = None,
+) -> "UserSession | None":
+    """Truy vấn phiên hợp lệ (chưa thu hồi, chưa hết hạn 12h, tài khoản đang active)."""
+    from server.models import UserSession
+
+    if not raw_session_token:
+        return None
+    now_utc = _ensure_utc(now) or datetime.now(timezone.utc)
+    token_hash = hash_secret_sha256(raw_session_token)
+
+    session_obj = (
+        db.execute(
+            select(UserSession)
+            .options(joinedload(UserSession.user))
+            .where(
+                UserSession.session_token_hash == token_hash,
+                UserSession.revoked.is_(False),
+            )
+        )
+        .unique()
+        .scalar_one_or_none()
+    )
+    if session_obj is None:
+        return None
+
+    expires_at = _ensure_utc(session_obj.expires_at)
+    if expires_at is None or expires_at <= now_utc:
+        return None
+    if session_obj.user is None or not session_obj.user.is_active:
+        return None
+    return session_obj
+
+
+def revoke_session(db: Session, raw_session_token: str | None) -> bool:
+    """Hủy phiên đăng nhập ngay phía máy chủ khi đăng xuất."""
+    from server.models import UserSession
+
+    if not raw_session_token:
+        return False
+    token_hash = hash_secret_sha256(raw_session_token)
+    res = db.execute(
+        update(UserSession)
+        .where(
+            UserSession.session_token_hash == token_hash,
+            UserSession.revoked.is_(False),
+        )
+        .values(revoked=True)
+    )
+    db.commit()
+    return (res.rowcount or 0) > 0
+
+
+def revoke_all_user_sessions(db: Session, user_id: int) -> int:
+    """Thu hồi toàn bộ phiên đang hoạt động của một người dùng."""
+    from server.models import UserSession
+
+    res = db.execute(
+        update(UserSession)
+        .where(
+            UserSession.user_id == user_id,
+            UserSession.revoked.is_(False),
+        )
+        .values(revoked=True)
+    )
+    db.commit()
+    return res.rowcount or 0
+
+
+def set_session_cookies(
+    response: Response,
+    raw_session_token: str,
+    csrf_token: str,
+    max_age_sec: int | None = None,
+) -> None:
+    """Gắn cookie phiên HttpOnly, Secure, SameSite=Lax (12h) và cookie CSRF."""
+    max_age = (
+        max_age_sec
+        if max_age_sec is not None
+        else get_settings().session_ttl_hours * 3600
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=raw_session_token,
+        max_age=max_age,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        max_age=max_age,
+        path="/",
+        secure=True,
+        httponly=False,
+        samesite="lax",
+    )
+
+
+def clear_session_cookies(response: Response) -> None:
+    """Xóa cookie phiên và cookie CSRF khỏi trình duyệt khi đăng xuất."""
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    response.delete_cookie(
+        key=CSRF_COOKIE_NAME,
+        path="/",
+        secure=True,
+        httponly=False,
+        samesite="lax",
+    )
+
+
+def verify_csrf_token(session: "UserSession", supplied_token: str | None) -> bool:
+    """So sánh hằng thời gian CSRF token client gửi lên với token lưu trong phiên."""
+    if not supplied_token or not session.csrf_token:
+        return False
+    return hmac.compare_digest(str(supplied_token), str(session.csrf_token))
+
+
+async def extract_csrf_token(request: Request) -> str | None:
+    """Lấy CSRF token từ header X-CSRF-Token hoặc trường form csrf_token."""
+    header_token = request.headers.get(CSRF_HEADER_NAME)
+    if header_token:
+        return header_token.strip()
+
+    content_type = request.headers.get("content-type", "").lower()
+    if (
+        "application/x-www-form-urlencoded" in content_type
+        or "multipart/form-data" in content_type
+    ):
+        form = await request.form()
+        raw_val = form.get(CSRF_FORM_FIELD)
+        if isinstance(raw_val, str) and raw_val.strip():
+            return raw_val.strip()
+    return None
+
+
+async def enforce_csrf(request: Request, session: "UserSession") -> None:
+    """Chặn mọi thao tác ghi (POST/PUT/PATCH/DELETE) nếu thiếu hoặc sai CSRF token."""
+    if request.method.upper() not in UNSAFE_HTTP_METHODS:
+        return
+    supplied = await extract_csrf_token(request)
+    if not verify_csrf_token(session, supplied):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF token không hợp lệ hoặc bị thiếu.",
+        )
+
+
+async def get_current_session(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> "UserSession":
+    """Dependency xác thực phiên từ cookie và tự động kiểm tra CSRF cho thao tác ghi."""
+    raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+    session_obj = get_active_session(db, raw_token)
+    if session_obj is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Phiên đăng nhập không hợp lệ hoặc đã hết hạn.",
+        )
+    await enforce_csrf(request, session_obj)
+    return session_obj
+
+
+async def get_current_user(
+    session: "UserSession" = Depends(get_current_session),
+) -> "User":
+    """Dependency trả về người dùng đang đăng nhập sau khi đã kiểm tra phiên và CSRF."""
+    return session.user
