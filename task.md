@@ -240,7 +240,7 @@ KidGuard/
 
 #### K1 — Khởi tạo dự án & Hạ tầng TLS
 - [x] **[K1.1]** Thiết lập đúng cấu trúc thư mục dự án (mục 3), tạo `.gitignore` (chặn `.venv/`, `venv/`, `__pycache__/`, `.env`, `*.db`, `*.db-wal`, `*.db-shm`, `commit_msg.txt`, private key sinh cục bộ), `requirements.txt` (Python 3.11+) và `.env.example`.
-- [ ] **[K1.2]** Viết script `scripts/generate_certs.py` sinh CA tự ký & chứng chỉ máy chủ hỗ trợ **TLS 1.2+** cho môi trường phòng lab, đồng thời xuất mã băm **SHA-256 fingerprint** phục vụ Certificate Pinning ở Agent.
+- [x] **[K1.2]** Viết script `scripts/generate_certs.py` sinh CA tự ký & chứng chỉ máy chủ hỗ trợ **TLS 1.2+** cho môi trường phòng lab, đồng thời xuất mã băm **SHA-256 fingerprint** phục vụ Certificate Pinning ở Agent.
 
 #### K2 — Cơ sở dữ liệu (`SQLite WAL + SQLAlchemy`) & Mã hóa lưu trữ
 - [ ] **[K2.1]** Cấu hình SQLite chế độ **WAL** (`PRAGMA journal_mode=WAL;`) với SQLAlchemy, đảm bảo mô hình dữ liệu hỗ trợ **`1 phụ huynh : n trẻ : m thiết bị`** (F4).
