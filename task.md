@@ -264,7 +264,7 @@ KidGuard/
 - [x] **[K3.3]** Phân quyền **3 vai trò (`parent`, `child-view`, `admin`)**, bắt buộc kiểm tra quyền sở hữu ở **tầng truy vấn SQL** để chống **IDOR** (không chỉ ẩn nút ở giao diện).
 
 #### K4 — Hệ thống REST API & WebSocket (`FastAPI + Uvicorn TLS`)
-- [ ] **[K4.1]** Nhóm `/auth/*` & `/enroll`: đăng ký/đăng nhập/đăng xuất; phụ huynh tạo mã ghép **8 ký tự** (hạn 10 phút — điểm ghi nhận đồng ý theo Nghị định 13/2023); agent gửi mã + `device_fingerprint` nhận `device_id`, **access token 15 phút + refresh token**; endpoint refresh token và thu hồi thiết bị (revocation list khi gỡ thiết bị).
+- [x] **[K4.1]** Nhóm `/auth/*` & `/enroll`: đăng ký/đăng nhập/đăng xuất; phụ huynh tạo mã ghép **8 ký tự** (hạn 10 phút — điểm ghi nhận đồng ý theo Nghị định 13/2023); agent gửi mã + `device_fingerprint` nhận `device_id`, **access token 15 phút + refresh token**; endpoint refresh token và thu hồi thiết bị (revocation list khi gỡ thiết bị).
 - [ ] **[K4.2]** Nhóm `/policy` & `/audit`: CRUD chính sách (quota ngày thường/cuối tuần, lịch tuần 7×48, app/miền, ngân sách nhóm app), tự tăng `policy_version`, ký toàn vẹn **HMAC-SHA256**, tự động ghi `audit_logs` (ai, lúc nào, IP, giá trị cũ/mới); endpoint `GET /audit` cho phép cả `parent` và `child-view` xem (NT5).
 - [ ] **[K4.3]** Nhóm `/heartbeat` & `/events`:
   - `POST /heartbeat`: nhận trạng thái, quota đã dùng, `policy_version` hiện có; trả `policy_version` mới nhất và danh sách lệnh chờ (chu kỳ 60 giây).

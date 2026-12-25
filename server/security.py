@@ -30,7 +30,7 @@ from server.database import get_db
 from shared.constants import USER_ROLES
 
 if TYPE_CHECKING:
-    from server.models import Child, ChildRequest, Device, Policy, User, UserSession
+    from server.models import AuditLog, Child, ChildRequest, Device, Policy, User, UserSession
 
 _NONCE_SIZE = 12
 _TAG_SIZE = 16
@@ -783,3 +783,200 @@ def scope_child_owned_query(
     if child_id is not None:
         scoped = scoped.where(model_cls.child_id == child_id)
     return scope_children_query(scoped, user, write=write)
+
+
+# ==============================================================================
+# [K4.1] Device Access Token (15 phút), Refresh Token, Enrollment & Audit helper
+# ==============================================================================
+
+_ENROLLMENT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(encoded: str) -> bytes:
+    padding = "=" * (-len(encoded) % 4)
+    return base64.urlsafe_b64decode((encoded + padding).encode("ascii"))
+
+
+def get_jwt_secret() -> bytes:
+    """Đọc khóa ký HS256 cho access token thiết bị từ biến môi trường JWT_SECRET_KEY."""
+    raw = (get_settings().jwt_secret_key or os.environ.get("JWT_SECRET_KEY", "")).strip()
+    if not raw or raw.startswith("REPLACE_WITH_"):
+        raise SecurityConfigError(
+            "Thiếu khóa JWT_SECRET_KEY hợp lệ trong biến môi trường (.env)."
+        )
+    return raw.encode("utf-8")
+
+
+def issue_device_access_token(
+    device: "Device",
+    now: datetime | None = None,
+) -> tuple[str, int]:
+    """Ký access token HS256 (mặc định 15 phút) gắn với device_id và child_id."""
+    ttl_sec = get_settings().access_token_ttl_minutes * 60
+    now_utc = _ensure_utc(now) or datetime.now(timezone.utc)
+    iat = int(now_utc.timestamp())
+    exp = iat + ttl_sec
+
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "sub": device.id,
+        "child_id": device.child_id,
+        "token_type": "device_access",
+        "iat": iat,
+        "exp": exp,
+        "jti": secrets.token_hex(12),
+    }
+
+    header_b64 = _b64url_encode(
+        json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+    payload_b64 = _b64url_encode(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    sig = hmac.new(get_jwt_secret(), signing_input, hashlib.sha256).digest()
+    token = f"{header_b64}.{payload_b64}.{_b64url_encode(sig)}"
+    return token, ttl_sec
+
+
+def verify_device_access_token(
+    token: str,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Xác minh chữ ký HS256, loại token và thời hạn exp của access token thiết bị."""
+    if not isinstance(token, str):
+        raise ValueError("Token thiết bị không hợp lệ.")
+    parts = token.strip().split(".")
+    if len(parts) != 3:
+        raise ValueError("Định dạng JWT không hợp lệ.")
+    header_b64, payload_b64, sig_b64 = parts
+
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    expected_sig = hmac.new(get_jwt_secret(), signing_input, hashlib.sha256).digest()
+    try:
+        actual_sig = _b64url_decode(sig_b64)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Chữ ký JWT không hợp lệ.") from exc
+    if not hmac.compare_digest(actual_sig, expected_sig):
+        raise ValueError("Chữ ký JWT không khớp.")
+
+    try:
+        header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("Nội dung JWT không hợp lệ.") from exc
+
+    if header.get("alg") != "HS256":
+        raise ValueError("Thuật toán JWT không được hỗ trợ.")
+    if payload.get("token_type") != "device_access" or not payload.get("sub"):
+        raise ValueError("Loại token hoặc định danh thiết bị không hợp lệ.")
+
+    now_utc = _ensure_utc(now) or datetime.now(timezone.utc)
+    exp = payload.get("exp")
+    if not isinstance(exp, int) or exp <= int(now_utc.timestamp()):
+        raise ValueError("Access token đã hết hạn.")
+    return payload
+
+
+def generate_refresh_token() -> str:
+    """Sinh refresh token ngẫu nhiên an toàn cho thiết bị."""
+    return f"kgr_{secrets.token_urlsafe(36)}"
+
+
+def generate_enrollment_code(length: int = 8) -> str:
+    """Sinh mã ghép đôi 8 ký tự in hoa dễ đọc (bỏ 0/O/1/I)."""
+    return "".join(secrets.choice(_ENROLLMENT_ALPHABET) for _ in range(length))
+
+
+def get_client_ip(request: Request) -> str:
+    """Lấy địa chỉ IP của client (ưu tiên X-Forwarded-For nếu chạy sau reverse proxy)."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first[:64]
+    if request.client and request.client.host:
+        return request.client.host[:64]
+    return "unknown"
+
+
+async def get_current_device(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> "Device":
+    """Dependency xác thực thiết bị qua Bearer access token và kiểm tra danh sách thu hồi."""
+    from server.models import Device
+
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Thiếu Bearer access token của thiết bị.",
+        )
+    token = auth_header[7:].strip()
+    try:
+        payload = verify_device_access_token(token)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        ) from exc
+    except SecurityConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Máy chủ chưa cấu hình JWT_SECRET_KEY.",
+        ) from exc
+
+    device_id = str(payload["sub"])
+    device = db.execute(select(Device).where(Device.id == device_id)).scalar_one_or_none()
+    if device is None or device.revoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Thiết bị không tồn tại hoặc đã bị thu hồi.",
+        )
+    return device
+
+
+def write_audit_log(
+    db: Session,
+    action: str,
+    target_type: str,
+    target_id: str = "",
+    actor: "User | None" = None,
+    child_id: int | None = None,
+    ip_address: str = "",
+    old_value: Any = None,
+    new_value: Any = None,
+) -> "AuditLog":
+    """Ghi một bản ghi nhật ký kiểm toán (ai, lúc nào, IP, giá trị cũ/mới — NT5, F4)."""
+    from server.models import AuditLog
+
+    old_json = (
+        json.dumps(old_value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if old_value is not None
+        else None
+    )
+    new_json = (
+        json.dumps(new_value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if new_value is not None
+        else None
+    )
+    entry = AuditLog(
+        actor_user_id=actor.id if actor is not None else None,
+        actor_email=actor.email if actor is not None else "system",
+        child_id=child_id,
+        action=action[:100],
+        target_type=target_type[:50],
+        target_id=str(target_id)[:64],
+        ip_address=(ip_address or "")[:64],
+        old_value_json=old_json,
+        new_value_json=new_json,
+    )
+    db.add(entry)
+    db.commit()
+    db.refresh(entry)
+    return entry
