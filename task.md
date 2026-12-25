@@ -256,7 +256,7 @@ KidGuard/
   - `commands` (`lock_now`, `unlock`, `add_15m`, `wipe_local_data`, trạng thái gửi/thực thi)
   - `audit_logs` (ai thực hiện, lúc nào, từ địa chỉ IP nào, giá trị cũ và giá trị mới)
   - `domain_categories` (lưu danh mục phân loại 6 nhóm + danh sách miễn chặn NT6)
-- [ ] **[K2.3]** Cài đặt tiện ích mã hóa **AES-GCM** cho trường nhạy cảm (khóa đọc từ biến môi trường, tuyệt đối không hardcode) và tác vụ nền tự động xóa sự kiện/dữ liệu quá **90 ngày** (F3, F5).
+- [x] **[K2.3]** Cài đặt tiện ích mã hóa **AES-GCM** cho trường nhạy cảm (khóa đọc từ biến môi trường, tuyệt đối không hardcode) và tác vụ nền tự động xóa sự kiện/dữ liệu quá **90 ngày** (F3, F5).
 
 #### K3 — Xác thực, Phân quyền & Bảo mật Web (F5)
 - [ ] **[K3.1]** Xác thực phụ huynh: băm mật khẩu bằng **Argon2id hoặc scrypt** (`passlib`/`argon2-cffi`), bắt buộc độ dài tối thiểu **10 ký tự**, khóa tạm **15 phút** sau **5 lần** nhập sai, giới hạn tần suất (rate limit) theo IP.

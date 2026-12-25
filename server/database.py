@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Generator
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Engine, create_engine, event, text
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy import Engine, create_engine, delete, event, or_, text
+from sqlalchemy.orm import Session, DeclarativeBase, sessionmaker
 
 from server.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -62,3 +67,82 @@ def get_journal_mode(target_engine: Engine | None = None) -> str:
     with eng.connect() as conn:
         result = conn.execute(text("PRAGMA journal_mode;")).scalar()
         return str(result).lower() if result is not None else ""
+
+
+def purge_expired_data(
+    db: Session,
+    retention_days: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Xóa dữ liệu quá thời hạn lưu trữ (mặc định 90 ngày — F3) và các mã/phiên hết hạn."""
+    from server.models import AuditLog, ChildRequest, Command, EnrollmentCode, Event, UserSession
+
+    now_utc = now or datetime.now(timezone.utc)
+    days = retention_days if retention_days is not None else get_settings().retention_days
+    cutoff = now_utc - timedelta(days=days)
+    code_cutoff = now_utc - timedelta(days=1)
+    revoked_session_cutoff = now_utc - timedelta(days=7)
+
+    deleted_counts: dict[str, int] = {}
+
+    res_events = db.execute(
+        delete(Event).where(or_(Event.ts < cutoff, Event.created_at < cutoff))
+    )
+    deleted_counts["events"] = res_events.rowcount or 0
+
+    res_audit = db.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
+    deleted_counts["audit_logs"] = res_audit.rowcount or 0
+
+    res_requests = db.execute(
+        delete(ChildRequest).where(
+            ChildRequest.status != "pending",
+            ChildRequest.created_at < cutoff,
+        )
+    )
+    deleted_counts["requests"] = res_requests.rowcount or 0
+
+    res_commands = db.execute(delete(Command).where(Command.created_at < cutoff))
+    deleted_counts["commands"] = res_commands.rowcount or 0
+
+    res_codes = db.execute(delete(EnrollmentCode).where(EnrollmentCode.expires_at < code_cutoff))
+    deleted_counts["enrollment_codes"] = res_codes.rowcount or 0
+
+    res_sessions = db.execute(
+        delete(UserSession).where(
+            or_(
+                UserSession.expires_at < now_utc,
+                (UserSession.revoked.is_(True)) & (UserSession.created_at < revoked_session_cutoff),
+            )
+        )
+    )
+    deleted_counts["sessions"] = res_sessions.rowcount or 0
+
+    db.commit()
+    return deleted_counts
+
+
+async def retention_cleanup_loop(
+    session_factory: sessionmaker[Session] = SessionLocal,
+    interval_hours: float = 24.0,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Tác vụ nền định kỳ dọn dẹp dữ liệu quá 90 ngày, không làm sập server khi gặp lỗi."""
+    interval_sec = max(interval_hours * 3600.0, 1.0)
+    while True:
+        try:
+            with session_factory() as db:
+                counts = purge_expired_data(db)
+            total = sum(counts.values())
+            if total > 0:
+                logger.info("Đã dọn dẹp %d bản ghi quá hạn: %s", total, counts)
+        except Exception:
+            logger.exception("Lỗi khi chạy tác vụ nền dọn dữ liệu quá hạn.")
+
+        if stop_event is not None:
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
+                return
+            except asyncio.TimeoutError:
+                continue
+        else:
+            await asyncio.sleep(interval_sec)
