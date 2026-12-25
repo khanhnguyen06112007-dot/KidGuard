@@ -244,7 +244,7 @@ KidGuard/
 
 #### K2 — Cơ sở dữ liệu (`SQLite WAL + SQLAlchemy`) & Mã hóa lưu trữ
 - [x] **[K2.1]** Cấu hình SQLite chế độ **WAL** (`PRAGMA journal_mode=WAL;`) với SQLAlchemy, đảm bảo mô hình dữ liệu hỗ trợ **`1 phụ huynh : n trẻ : m thiết bị`** (F4).
-- [ ] **[K2.2]** Thiết kế đầy đủ bảng dữ liệu:
+- [x] **[K2.2]** Thiết kế đầy đủ bảng dữ liệu:
   - `users` (vai trò: `parent`, `child-view`, `admin`; lưu mật khẩu băm, số lần sai, thời điểm khóa tạm 15 phút)
   - `sessions` (mã phiên, user_id, CSRF token, hạn 12 giờ, cờ thu hồi khi đăng xuất)
   - `children` (thông tin trẻ gắn với `parent_id`, độ tuổi/nhóm chính sách mặc định)
