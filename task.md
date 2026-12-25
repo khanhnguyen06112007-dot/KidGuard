@@ -274,7 +274,7 @@ KidGuard/
 
 #### K5 — Bộ dữ liệu phân loại tên miền (≥ 200 mục), NT6 & Kiểm thử Server
 - [x] **[K5.1]** Xây dựng `data/domain_categories.json` tối thiểu **200 tên miền công khai, an toàn** chia đúng **6 nhóm**: *giáo dục, giải trí, mạng xã hội, trò chơi, không phù hợp lứa tuổi (chỉ dùng tên miền mô phỏng trung tính — tuyệt đối cấm tên miền người lớn thật), chưa phân loại*, kèm chính sách mặc định cho trẻ **6–11 tuổi** và danh sách **miễn chặn vĩnh viễn NT6** (cổng thông tin trường học, Tổng đài quốc gia bảo vệ trẻ em **111**, dịch vụ cứu hộ khẩn cấp). Tạo thêm `data/test_domains.json` gồm 60 mục theo Phụ lục (20 giáo dục, 10 giải trí, 8 MXH, 7 trò chơi trực tuyến, 5 điểm cuối DoH, 10 tên miền mô phỏng cần chặn).
-- [ ] **[K5.2]** Viết và chạy `tests/test_server.py` xác nhận pass toàn bộ: đăng ký/đăng nhập Argon2id + lockout 5 lần, CSRF, chống IDOR 3 vai trò, enrollment 8 ký tự + revocation, HMAC policy, heartbeat, idempotency events (chặn URL đầy đủ), xóa toàn bộ dữ liệu và WebSocket lệnh khẩn. Sau đó tick `[x]` các task đã xong, commit đúng mẫu trên `main`, push GitHub, kiểm tra rồi nhắn **`Xong`** lên group Zalo (trước `12:00` ngày `26/12`).
+- [x] **[K5.2]** Viết và chạy `tests/test_server.py` xác nhận pass toàn bộ: đăng ký/đăng nhập Argon2id + lockout 5 lần, CSRF, chống IDOR 3 vai trò, enrollment 8 ký tự + revocation, HMAC policy, heartbeat, idempotency events (chặn URL đầy đủ), xóa toàn bộ dữ liệu và WebSocket lệnh khẩn. Sau đó tick `[x]` các task đã xong, commit đúng mẫu trên `main`, push GitHub, kiểm tra rồi nhắn **`Xong`** lên group Zalo (trước `12:00` ngày `26/12`).
 
 ---
 
