@@ -243,7 +243,7 @@ KidGuard/
 - [x] **[K1.2]** Viết script `scripts/generate_certs.py` sinh CA tự ký & chứng chỉ máy chủ hỗ trợ **TLS 1.2+** cho môi trường phòng lab, đồng thời xuất mã băm **SHA-256 fingerprint** phục vụ Certificate Pinning ở Agent.
 
 #### K2 — Cơ sở dữ liệu (`SQLite WAL + SQLAlchemy`) & Mã hóa lưu trữ
-- [ ] **[K2.1]** Cấu hình SQLite chế độ **WAL** (`PRAGMA journal_mode=WAL;`) với SQLAlchemy, đảm bảo mô hình dữ liệu hỗ trợ **`1 phụ huynh : n trẻ : m thiết bị`** (F4).
+- [x] **[K2.1]** Cấu hình SQLite chế độ **WAL** (`PRAGMA journal_mode=WAL;`) với SQLAlchemy, đảm bảo mô hình dữ liệu hỗ trợ **`1 phụ huynh : n trẻ : m thiết bị`** (F4).
 - [ ] **[K2.2]** Thiết kế đầy đủ bảng dữ liệu:
   - `users` (vai trò: `parent`, `child-view`, `admin`; lưu mật khẩu băm, số lần sai, thời điểm khóa tạm 15 phút)
   - `sessions` (mã phiên, user_id, CSRF token, hạn 12 giờ, cờ thu hồi khi đăng xuất)
