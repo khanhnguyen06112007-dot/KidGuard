@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from server.database import get_db
-from server.models import Child, Device, Policy, User
+from server.models import Child, Device, DomainCategory, Policy, User
 from server.schemas import PolicyHistoryResponse, PolicyOut, PolicyUpdateRequest
 from server.security import (
     SecurityConfigError,
@@ -339,3 +339,79 @@ def delete_old_policy_version(
         new_value=None,
     )
     return {"deleted": True, "version": version}
+
+
+def _query_domain_categories(
+    db: Session,
+    category: str | None,
+    nt6_only: bool,
+    doh_only: bool,
+    page: int,
+    page_size: int,
+) -> dict:
+    base_stmt = select(DomainCategory)
+    count_stmt = select(func.count(DomainCategory.id))
+
+    if category and category.strip():
+        cat = category.strip().lower()
+        base_stmt = base_stmt.where(DomainCategory.category == cat)
+        count_stmt = count_stmt.where(DomainCategory.category == cat)
+    if nt6_only:
+        base_stmt = base_stmt.where(DomainCategory.is_nt6_exempt.is_(True))
+        count_stmt = count_stmt.where(DomainCategory.is_nt6_exempt.is_(True))
+    if doh_only:
+        base_stmt = base_stmt.where(DomainCategory.is_doh_endpoint.is_(True))
+        count_stmt = count_stmt.where(DomainCategory.is_doh_endpoint.is_(True))
+
+    total = int(db.execute(count_stmt).scalar() or 0)
+    rows = (
+        db.execute(
+            base_stmt.order_by(DomainCategory.category.asc(), DomainCategory.domain.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "domain": r.domain,
+                "category": r.category,
+                "is_nt6_exempt": r.is_nt6_exempt,
+                "is_doh_endpoint": r.is_doh_endpoint,
+            }
+            for r in rows
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@router.get("/domain-categories")
+def list_domain_categories(
+    category: str | None = Query(default=None),
+    nt6_only: bool = Query(default=False),
+    doh_only: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=500),
+    _user: User = Depends(require_any_role),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Tra cứu danh mục phân loại 6 nhóm tên miền, cờ NT6 và điểm cuối DoH."""
+    return _query_domain_categories(db, category, nt6_only, doh_only, page, page_size)
+
+
+@router.get("/device/domain-categories")
+def list_device_domain_categories(
+    category: str | None = Query(default=None),
+    nt6_only: bool = Query(default=False),
+    doh_only: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=500, ge=1, le=500),
+    _device: Device = Depends(get_current_device),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Endpoint cho Agent đồng bộ bảng phân loại tên miền về cache cục bộ."""
+    return _query_domain_categories(db, category, nt6_only, doh_only, page, page_size)

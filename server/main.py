@@ -10,15 +10,17 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from server.config import get_settings
-from server.database import SessionLocal, init_db, retention_cleanup_loop
+from server.database import SessionLocal, init_db, retention_cleanup_loop, seed_domain_categories
 from server.routes import audit, auth, commands, enroll, events, heartbeat, policy, reports, requests
 from server.security import get_client_ip, ip_rate_limiter
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Khởi tạo DB (WAL) và chạy nền tác vụ tự động xóa dữ liệu quá 90 ngày."""
+    """Khởi tạo DB (WAL), nạp danh mục tên miền và chạy nền tác vụ dọn dữ liệu 90 ngày."""
     init_db()
+    with SessionLocal() as db:
+        seed_domain_categories(db)
     stop_event = asyncio.Event()
     cleanup_task = asyncio.create_task(
         retention_cleanup_loop(

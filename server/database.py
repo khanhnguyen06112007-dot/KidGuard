@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Generator
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, delete, event, or_, text
-from sqlalchemy.orm import Session, DeclarativeBase, sessionmaker
+from sqlalchemy import Engine, create_engine, delete, event, or_, select, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from server.config import get_settings
 
@@ -146,3 +148,46 @@ async def retention_cleanup_loop(
                 continue
         else:
             await asyncio.sleep(interval_sec)
+
+
+def seed_domain_categories(
+    db: Session,
+    json_path: Path | None = None,
+) -> int:
+    """Nạp idempotent danh mục phân loại tên miền từ data/domain_categories.json vào SQLite."""
+    from server.models import DomainCategory
+
+    target_path = (
+        json_path
+        if json_path is not None
+        else Path(__file__).resolve().parent.parent / "data" / "domain_categories.json"
+    )
+    if not target_path.exists():
+        logger.warning("Không tìm thấy tệp phân loại tên miền: %s", target_path)
+        return 0
+
+    data = json.loads(target_path.read_text(encoding="utf-8"))
+    entries = data.get("domains", [])
+    existing_domains = set(db.execute(select(DomainCategory.domain)).scalars().all())
+
+    to_insert: list[DomainCategory] = []
+    seen: set[str] = set()
+    for item in entries:
+        domain = str(item.get("domain", "")).strip().lower().lstrip(".").rstrip(".")
+        if not domain or domain in existing_domains or domain in seen:
+            continue
+        seen.add(domain)
+        to_insert.append(
+            DomainCategory(
+                domain=domain,
+                category=str(item["category"]).strip().lower(),
+                is_nt6_exempt=bool(item.get("is_nt6_exempt", False)),
+                is_doh_endpoint=bool(item.get("is_doh_endpoint", False)),
+                source="builtin",
+            )
+        )
+
+    if to_insert:
+        db.add_all(to_insert)
+        db.commit()
+    return len(to_insert)
