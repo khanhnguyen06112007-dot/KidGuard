@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from server.config import get_settings
 from server.database import get_db
-from shared.constants import USER_ROLES
+from shared.constants import USER_ROLES, canonicalize_policy_payload
 
 if TYPE_CHECKING:
     from server.models import AuditLog, Child, ChildRequest, Device, Policy, User, UserSession
@@ -980,3 +980,44 @@ def write_audit_log(
     db.commit()
     db.refresh(entry)
     return entry
+
+
+# ==============================================================================
+# [K4.2] Ký và xác minh toàn vẹn HMAC-SHA256 cho chính sách (F4)
+# ==============================================================================
+
+
+def get_policy_hmac_secret() -> bytes:
+    """Đọc khóa ký HMAC-SHA256 cho policy từ biến môi trường POLICY_HMAC_SECRET."""
+    raw = (get_settings().policy_hmac_secret or os.environ.get("POLICY_HMAC_SECRET", "")).strip()
+    if not raw or raw.startswith("REPLACE_WITH_"):
+        raise SecurityConfigError(
+            "Thiếu khóa POLICY_HMAC_SECRET hợp lệ trong biến môi trường (.env)."
+        )
+    return raw.encode("utf-8")
+
+
+def sign_policy(
+    child_id: int,
+    version: int,
+    rules: dict[str, Any],
+    secret: bytes | None = None,
+) -> str:
+    """Ký toàn vẹn HMAC-SHA256 (hex chữ thường) trên nội dung policy chuẩn hóa."""
+    key = secret if secret is not None else get_policy_hmac_secret()
+    canonical = canonicalize_policy_payload(child_id=child_id, version=version, rules=rules)
+    return hmac.new(key, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def verify_policy_signature(
+    child_id: int,
+    version: int,
+    rules: dict[str, Any],
+    signature: str,
+    secret: bytes | None = None,
+) -> bool:
+    """Xác minh hằng thời gian chữ ký HMAC-SHA256 của policy."""
+    if not signature or not isinstance(signature, str):
+        return False
+    expected = sign_policy(child_id=child_id, version=version, rules=rules, secret=secret)
+    return hmac.compare_digest(expected, signature.strip().lower())

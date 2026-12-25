@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from shared.constants import DOMAIN_CATEGORIES, is_nt6_exempt_domain
 
 
 # --- Auth & Users ---
@@ -126,3 +128,171 @@ class DeviceOut(BaseModel):
 
 class RevokedDevicesOut(BaseModel):
     revoked_device_ids: list[str]
+
+
+# --- Policy & Audit ([K4.2]) ---
+
+
+class AppRuleItem(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    sha256: str | None = Field(default=None, max_length=64)
+    reason: str = Field(default="", max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Tên ứng dụng không được để trống.")
+        return cleaned
+
+    @field_validator("sha256")
+    @classmethod
+    def _validate_sha256(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        cleaned = v.strip().lower()
+        if len(cleaned) != 64 or any(ch not in "0123456789abcdef" for ch in cleaned):
+            raise ValueError("Mã băm SHA-256 phải gồm đúng 64 ký tự hex.")
+        return cleaned
+
+
+class AppGroupBudget(BaseModel):
+    group: str = Field(min_length=1, max_length=60)
+    daily_limit_minutes: int | None = Field(default=None, ge=1, le=1440)
+    apps: list[str] = Field(default_factory=list)
+
+
+class AppRulesConfig(BaseModel):
+    mode: Literal["blocklist", "allowlist"] = "blocklist"
+    blocked_apps: list[AppRuleItem] = Field(default_factory=list)
+    allowed_apps: list[AppRuleItem] = Field(default_factory=list)
+    app_group_budgets: list[AppGroupBudget] = Field(default_factory=list)
+
+
+class DomainRulesConfig(BaseModel):
+    age_group: str = Field(default="6-11", max_length=20)
+    blocked_categories: list[str] = Field(default_factory=list)
+    blocked_domains: list[str] = Field(default_factory=list)
+    allowed_domains: list[str] = Field(default_factory=list)
+    enforce_safesearch: bool = True
+    block_doh_endpoints: bool = True
+
+    @field_validator("blocked_categories")
+    @classmethod
+    def _validate_categories(cls, v: list[str]) -> list[str]:
+        valid = set(DOMAIN_CATEGORIES)
+        cleaned: list[str] = []
+        for cat in v:
+            c = cat.strip().lower()
+            if c not in valid:
+                raise ValueError(f"Nhóm tên miền không hợp lệ: {cat}")
+            if c not in cleaned:
+                cleaned.append(c)
+        return cleaned
+
+    @field_validator("blocked_domains")
+    @classmethod
+    def _validate_blocked_domains(cls, v: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in v:
+            d = raw.strip().lower().lstrip(".").rstrip(".")
+            if not d:
+                continue
+            if "://" in d or "/" in d:
+                raise ValueError("Chỉ nhập tên miền (không nhập URL đầy đủ — NT2).")
+            if is_nt6_exempt_domain(d):
+                raise ValueError(
+                    f"Không được phép chặn tên miền miễn chặn vĩnh viễn NT6: {d}"
+                )
+            if d not in cleaned:
+                cleaned.append(d)
+        return cleaned
+
+    @field_validator("allowed_domains")
+    @classmethod
+    def _validate_allowed_domains(cls, v: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for raw in v:
+            d = raw.strip().lower().lstrip(".").rstrip(".")
+            if not d:
+                continue
+            if "://" in d or "/" in d:
+                raise ValueError("Chỉ nhập tên miền (không nhập URL đầy đủ — NT2).")
+            if d not in cleaned:
+                cleaned.append(d)
+        return cleaned
+
+
+class PolicyRulesSchema(BaseModel):
+    weekday_quota_minutes: int = Field(default=90, ge=1, le=1440)
+    weekend_quota_minutes: int = Field(default=120, ge=1, le=1440)
+    weekly_schedule: list[list[int]]
+    app_rules: AppRulesConfig = Field(default_factory=AppRulesConfig)
+    domain_rules: DomainRulesConfig = Field(default_factory=DomainRulesConfig)
+    grace_period_sec: int = Field(default=60, ge=10, le=300)
+    idle_threshold_sec: int = Field(default=300, ge=30, le=1800)
+    warning_thresholds_min: list[int] = Field(default_factory=lambda: [10, 5, 1])
+    expire_mode: Literal["fail-open", "fail-closed"] = "fail-closed"
+    expire_days: int = Field(default=3, ge=1, le=30)
+    rule_author: str = Field(default="", max_length=120)
+
+    @field_validator("weekly_schedule")
+    @classmethod
+    def _validate_schedule(cls, matrix: list[list[int]]) -> list[list[int]]:
+        if len(matrix) != 7:
+            raise ValueError("Lịch tuần phải có đúng 7 dòng (tương ứng 7 ngày).")
+        for idx, row in enumerate(matrix):
+            if len(row) != 48:
+                raise ValueError(
+                    f"Dòng ngày thứ {idx} trong lịch tuần phải có đúng 48 ô (mỗi ô 30 phút)."
+                )
+            for cell in row:
+                if cell not in (0, 1):
+                    raise ValueError("Giá trị ô trong lịch tuần chỉ được phép là 0 hoặc 1.")
+        return matrix
+
+
+class PolicyUpdateRequest(BaseModel):
+    rules: PolicyRulesSchema
+    note: str = Field(default="", max_length=255)
+
+
+class PolicyOut(BaseModel):
+    id: int
+    child_id: int
+    version: int
+    rules: dict[str, Any]
+    hmac_signature: str
+    is_active: bool
+    updated_by_user_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PolicyHistoryResponse(BaseModel):
+    items: list[PolicyOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class AuditLogOut(BaseModel):
+    id: int
+    actor_user_id: int | None
+    actor_email: str
+    child_id: int | None
+    action: str
+    target_type: str
+    target_id: str
+    ip_address: str
+    old_value: Any | None = None
+    new_value: Any | None = None
+    created_at: datetime
+
+
+class AuditLogListResponse(BaseModel):
+    items: list[AuditLogOut]
+    total: int
+    page: int
+    page_size: int

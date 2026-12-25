@@ -74,3 +74,66 @@ HEARTBEAT_INTERVAL_SEC: int = 60
 GRACE_PERIOD_SEC: int = 60
 WARNING_THRESHOLDS_MIN: tuple[int, ...] = (10, 5, 1)
 IDLE_THRESHOLD_SEC: int = 300
+
+
+def is_nt6_exempt_domain(domain: str) -> bool:
+    """Kiểm tra tên miền (hoặc tên miền con) có nằm trong danh sách miễn chặn NT6 hay không."""
+    clean = (domain or "").strip().lower().lstrip(".").rstrip(".")
+    if not clean:
+        return False
+    return any(
+        clean == exempt or clean.endswith(f".{exempt}")
+        for exempt in NT6_EXEMPT_DOMAINS
+    )
+
+
+def make_default_weekly_schedule() -> list[list[int]]:
+    """Ma trận lịch tuần 7x48 (mỗi ô 30 phút): mặc định cho phép 07:00-21:00 (slot 14..41)."""
+    day_row = [1 if 14 <= slot <= 41 else 0 for slot in range(48)]
+    return [list(day_row) for _ in range(7)]
+
+
+def default_policy_rules(age_group: str = "6-11") -> dict:
+    """Tạo bộ quy tắc chính sách mặc định theo nhóm độ tuổi (F1, F2, NT4, NT6)."""
+    blocked_cats = (
+        list(DEFAULT_BLOCKED_CATEGORIES_6_11)
+        if age_group == "6-11"
+        else ["age_inappropriate"]
+    )
+    return {
+        "weekday_quota_minutes": 90,
+        "weekend_quota_minutes": 120,
+        "weekly_schedule": make_default_weekly_schedule(),
+        "app_rules": {
+            "mode": "blocklist",
+            "blocked_apps": [],
+            "allowed_apps": [],
+            "app_group_budgets": [],
+        },
+        "domain_rules": {
+            "age_group": age_group,
+            "blocked_categories": blocked_cats,
+            "blocked_domains": [],
+            "allowed_domains": [],
+            "enforce_safesearch": True,
+            "block_doh_endpoints": True,
+        },
+        "grace_period_sec": GRACE_PERIOD_SEC,
+        "idle_threshold_sec": IDLE_THRESHOLD_SEC,
+        "warning_thresholds_min": list(WARNING_THRESHOLDS_MIN),
+        "expire_mode": "fail-closed",
+        "expire_days": 3,
+        "rule_author": "Phụ huynh",
+    }
+
+
+def canonicalize_policy_payload(child_id: int, version: int, rules: dict) -> str:
+    """Tuần tự hóa JSON chuẩn hóa để Server và Agent ký/xác minh HMAC-SHA256 khớp nhau."""
+    import json
+
+    payload = {
+        "child_id": int(child_id),
+        "version": int(version),
+        "rules": rules,
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
