@@ -1,12 +1,9 @@
-"""[N5.1] F2: DNS Proxy cục bộ (127.0.0.1:53), lọc subdomain, 6 nhóm, DoH & NT6.
+"""[N5.1–N5.2] F2: DNS Proxy cục bộ (127.0.0.1:53), lọc 6 nhóm, DoH, NT6 & SafeSearch.
 
-Thứ tự ưu tiên bất biến trong `DomainPolicyEngine.evaluate()`:
-1. Miễn chặn vĩnh viễn NT6 (Tổng đài 111, cổng trường học, cứu hộ & cờ `is_nt6_exempt`).
-2. Chặn điểm cuối DoH (`block_doh_endpoints=True`, khớp cả subdomain).
-3. Danh sách `blocked_domains` (khớp chính xác và mọi subdomain).
-4. Danh sách `allowed_domains` (khớp chính xác và mọi subdomain).
-5. Phân loại 6 nhóm tên miền (mặc định trẻ 6-11 tuổi chặn `social`, `age_inappropriate`).
-6. Còn lại: cho phép chuyển tiếp lên upstream DNS.
+- [N5.1] DomainPolicyEngine (NT6 bất biến -> DoH -> blocked_domains -> allowed_domains -> 6 nhóm).
+- [N5.2] Cưỡng chế SafeSearch bằng bản ghi DNS CNAME (Google, Bing, DuckDuckGo, YouTube)
+  và trả `NOERROR` rỗng cho truy vấn `HTTPS` (type 65) / `SVCB` (type 64) để ngăn trình duyệt
+  vượt SafeSearch qua ECH/HTTPS RR.
 """
 
 from __future__ import annotations
@@ -21,10 +18,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from dnslib import A, AAAA, QTYPE, RCODE, RR, DNSRecord
+from dnslib import A, AAAA, CNAME, QTYPE, RCODE, RR, DNSRecord
 
 from shared.constants import (
     DEFAULT_BLOCKED_CATEGORIES_6_11,
+    SAFESEARCH_REWRITES,
     default_policy_rules,
     extract_second_level_domain,
     is_nt6_exempt_domain,
@@ -34,6 +32,17 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CATEGORIES_JSON = REPO_ROOT / "data" / "domain_categories.json"
+
+EXTENDED_SAFESEARCH_REWRITES: dict[str, str] = {
+    **SAFESEARCH_REWRITES,
+    "google.com.vn": "forcesafesearch.google.com",
+    "www.google.com.vn": "forcesafesearch.google.com",
+    "www.duckduckgo.com": "safe.duckduckgo.com",
+    "youtube.com": "restrict.youtube.com",
+    "m.youtube.com": "restrict.youtube.com",
+    "youtubei.googleapis.com": "restrict.youtube.com",
+    "youtube.googleapis.com": "restrict.youtube.com",
+}
 
 
 def _normalize_domain(raw: str) -> str:
@@ -228,6 +237,19 @@ class DomainPolicyEngine:
                     rule_author=rule_author,
                 )
 
+            # 5.5) Cưỡng chế SafeSearch cho công cụ tìm kiếm / YouTube
+            if self._enforce_safesearch and clean in EXTENDED_SAFESEARCH_REWRITES:
+                target = EXTENDED_SAFESEARCH_REWRITES[clean]
+                return DomainDecision(
+                    domain=clean,
+                    second_level_domain=sld,
+                    action="safesearch",
+                    category=category,
+                    reason=f"Áp dụng SafeSearch bắt buộc ({clean} -> {target}).",
+                    rule_author=rule_author,
+                    safesearch_target=target,
+                )
+
             # 6) Cho phép chuyển tiếp upstream
             return DomainDecision(
                 domain=clean,
@@ -294,6 +316,28 @@ class LocalDNSProxyServer:
             reply.header.rcode = RCODE.NXDOMAIN
         return reply.pack()
 
+    def _build_safesearch_reply(self, request: DNSRecord, target: str) -> bytes:
+        reply = request.reply()
+        qname = request.q.qname
+        qtype = request.q.qtype
+        # Trả NOERROR rỗng cho HTTPS (65) / SVCB (64) ngăn trình duyệt né SafeSearch qua ECH
+        if qtype in (64, 65):
+            reply.header.rcode = RCODE.NOERROR
+            return reply.pack()
+        target_fqdn = target if target.endswith(".") else f"{target}."
+        reply.add_answer(RR(qname, QTYPE.CNAME, rdata=CNAME(target_fqdn), ttl=300))
+        if qtype == QTYPE.A:
+            try:
+                sub_query = DNSRecord.question(target, "A").pack()
+                sub_raw = self._upstream_resolver(sub_query)
+                sub_reply = DNSRecord.parse(sub_raw)
+                for rr in sub_reply.rr:
+                    if rr.rtype == QTYPE.A:
+                        reply.add_answer(rr)
+            except Exception as exc:
+                logger.debug("Không phân giải kèm A record cho SafeSearch %s: %s", target, exc)
+        return reply.pack()
+
     def handle_dns_packet(self, raw_data: bytes) -> tuple[bytes, DomainDecision | None]:
         try:
             request = DNSRecord.parse(raw_data)
@@ -307,6 +351,9 @@ class LocalDNSProxyServer:
 
         if decision.action == "block":
             return self._build_block_reply(request), decision
+
+        if decision.action == "safesearch" and decision.safesearch_target:
+            return self._build_safesearch_reply(request, decision.safesearch_target), decision
 
         try:
             return self._upstream_resolver(raw_data), decision

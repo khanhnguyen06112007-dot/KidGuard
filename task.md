@@ -303,7 +303,7 @@ KidGuard/
 
 #### N5 — F2: DNS Proxy cục bộ (`127.0.0.1:53`) & Cưỡng chế SafeSearch
 - [x] **[N5.1]** Xây dựng DNS Proxy cục bộ lắng nghe tại **`127.0.0.1:53`** (chuyển tiếp truy vấn hợp lệ lên upstream DNS), hỗ trợ chặn theo tên miền và **toàn bộ tên miền con**, áp dụng bảng phân loại 6 nhóm (mặc định trẻ 6–11 tuổi), phát hiện và xử lý các điểm cuối **DoH** trong bộ dữ liệu kiểm thử, và **tuyệt đối miễn chặn danh sách NT6** (cổng trường học, Tổng đài 111, cứu hộ khẩn cấp).
-- [ ] **[N5.2]** Cưỡng chế **SafeSearch** của công cụ tìm kiếm bằng bản ghi DNS (ví dụ: ánh xạ Google → `forcesafesearch.google.com`, Bing → `strict.bing.com`, DuckDuckGo → `safe.duckduckgo.com`, YouTube Restricted).
+- [x] **[N5.2]** Cưỡng chế **SafeSearch** của công cụ tìm kiếm bằng bản ghi DNS (ví dụ: ánh xạ Google → `forcesafesearch.google.com`, Bing → `strict.bing.com`, DuckDuckGo → `safe.duckduckgo.com`, YouTube Restricted).
 - [ ] **[N5.3]** Ghi sự kiện `domain_query` / `blocked_domain` chỉ lưu **tên miền cấp hai** (tuyệt đối không lưu URL đầy đủ — NT2). Khi chặn web, gửi thông tin lý do + ai đặt luật qua IPC cho Tray UI hiển thị giải thích minh bạch (NT4, không giả vờ lỗi mạng).
 
 #### N6 — Windows Service (`pywin32`), Kênh IPC cục bộ & Kiểm thử Agent
