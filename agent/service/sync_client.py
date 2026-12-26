@@ -1,4 +1,4 @@
-"""[N2.1–N2.2] Client HTTPS/WSS TLS 1.2+, Certificate Pinning & đồng bộ OGK-Server.
+"""[N2.1–N2.3] Client HTTPS/WSS TLS 1.2+, Certificate Pinning & đồng bộ OGK-Server.
 
 Cơ chế bảo mật:
 - Bắt buộc giao thức ``https://`` cho REST và ``wss://`` cho WebSocket (từ chối plaintext).
@@ -10,14 +10,19 @@ Cơ chế bảo mật:
 - [N2.2] Ghép đôi thiết bị (mã 8 ký tự), tự động xoay vòng refresh token (15 phút),
   heartbeat 60 giây, đồng bộ ``GET /policy`` + xác minh chặt ``HMAC-SHA256`` (F4)
   và đồng bộ bảng phân loại tên miền về ``LocalStore``.
+- [N2.3] WebSocket ``wss://`` nhận lệnh khẩn (``lock_now``, ``unlock``, ``add_15m``,
+  ``wipe_local_data``) độ trễ < 5 giây, chế độ ngoại tuyến giữ nguyên policy cache,
+  đồng bộ sự kiện theo lô chống trùng (``idempotency_key``) và xử lý ``wipe_local_data``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import logging
 import platform
 import socket
 import ssl
@@ -34,6 +39,7 @@ import httpx
 import websockets
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from agent.service.config import OfflineExpiryMonitor
 from agent.service.local_store import (
@@ -41,6 +47,9 @@ from agent.service.local_store import (
     PolicyIntegrityError,
     verify_policy_hmac,
 )
+from shared.constants import COMMAND_TYPES
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_TLS_VERSIONS: tuple[str, ...] = ("TLSv1.2", "TLSv1.3")
 
@@ -477,6 +486,15 @@ def parse_iso_utc(raw: str | datetime | None) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def _ws_close_code(exc: BaseException) -> int | None:
+    """Trích mã đóng WebSocket an toàn (tương thích websockets 17.x)."""
+    rcvd = getattr(exc, "rcvd", None)
+    if rcvd is not None and getattr(rcvd, "code", None) is not None:
+        return int(rcvd.code)
+    code = getattr(exc, "code", None)
+    return int(code) if isinstance(code, int) else None
+
+
 class SyncClient:
     """Client đồng bộ HTTPS/WSS giữa OGK-Agent và OGK-Server."""
 
@@ -490,6 +508,8 @@ class SyncClient:
         offline_monitor: OfflineExpiryMonitor | None = None,
         on_policy_updated: Callable[[dict[str, Any]], None] | None = None,
         on_server_time: Callable[[datetime, int | None], None] | None = None,
+        on_command: Callable[[str, dict[str, Any]], bool | None] | None = None,
+        on_wipe_local_data: Callable[[dict[str, int]], None] | None = None,
     ) -> None:
         self.transport = transport
         self.store = store
@@ -498,10 +518,17 @@ class SyncClient:
         self.offline_monitor = offline_monitor
         self.on_policy_updated = on_policy_updated
         self.on_server_time = on_server_time
+        self.on_command = on_command
+        self.on_wipe_local_data = on_wipe_local_data
 
         self._auth_lock = threading.RLock()
         self._access_token_expires_mono: float | None = None
         self.revoked = False
+
+        self._ws_thread: threading.Thread | None = None
+        self._ws_loop: asyncio.AbstractEventLoop | None = None
+        self._ws_stop_event: asyncio.Event | None = None
+        self._ws_connected = threading.Event()
 
     def __enter__(self) -> SyncClient:
         return self
@@ -510,6 +537,7 @@ class SyncClient:
         self.close()
 
     def close(self) -> None:
+        self.stop_ws_listener()
         self.transport.close()
 
     def _mark_server_contact(self, server_time: datetime | None = None) -> None:
@@ -715,6 +743,7 @@ class SyncClient:
         quota_used_sec: int = 0,
         tray_ui_alive: bool = True,
         auto_sync_policy: bool = True,
+        dispatch_commands: bool = True,
     ) -> dict[str, Any]:
         """Gửi nhịp tim POST /heartbeat (chu kỳ 60s), đồng bộ giờ server và tải policy mới nếu lệch version."""
         cached_policy = self.store.load_policy(
@@ -742,4 +771,334 @@ class SyncClient:
         if auto_sync_policy and (data.get("policy_outdated") or cached_policy is None):
             data["synced_policy"] = self.fetch_policy()
 
+        executed_commands: list[dict[str, Any]] = []
+        if dispatch_commands:
+            for cmd in data.get("pending_commands") or []:
+                cmd_id = cmd.get("id")
+                cmd_type = str(cmd.get("command_type") or "")
+                cmd_payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+                ack_status = self.execute_command(cmd_type, cmd_payload)
+                if isinstance(cmd_id, int):
+                    try:
+                        self.acknowledge_command_http(cmd_id, ack_status)
+                    except (httpx.HTTPError, OSError) as exc:
+                        logger.warning("Không gửi được ACK HTTP cho lệnh %s: %s", cmd_id, exc)
+                executed_commands.append(
+                    {
+                        "id": cmd_id,
+                        "command_type": cmd_type,
+                        "status": ack_status,
+                    }
+                )
+        data["executed_commands"] = executed_commands
         return data
+
+    # --- [N2.3] Lệnh khẩn, WebSocket < 5s, đồng bộ lô idempotency & wipe_local_data ---
+
+    def execute_command(
+        self,
+        command_type: str,
+        payload: dict[str, Any] | None = None,
+    ) -> str:
+        """Thực thi một lệnh từ OGK-Server và trả trạng thái ACK ('executed' hoặc 'failed')."""
+        cmd_type = str(command_type or "").strip()
+        if cmd_type not in COMMAND_TYPES:
+            logger.warning("Bỏ qua lệnh không hợp lệ từ server: %r", cmd_type)
+            return "failed"
+        payload_dict = dict(payload or {})
+
+        try:
+            if cmd_type == "wipe_local_data":
+                wipe_result = self.store.wipe_local_data()
+                if self.on_wipe_local_data is not None:
+                    self.on_wipe_local_data(wipe_result)
+                if self.on_command is not None:
+                    cb_res = self.on_command(cmd_type, payload_dict)
+                    if cb_res is False:
+                        return "failed"
+                return "executed"
+
+            if self.on_command is not None:
+                cb_res = self.on_command(cmd_type, payload_dict)
+                if cb_res is False:
+                    return "failed"
+            return "executed"
+        except Exception as exc:
+            logger.warning("Lỗi khi thực thi lệnh %s: %s", cmd_type, exc)
+            return "failed"
+
+    def acknowledge_command_http(
+        self,
+        command_id: int,
+        status: str = "executed",
+    ) -> dict[str, Any]:
+        """Xác nhận trạng thái thực thi lệnh khẩn qua REST API."""
+        ack = status if status in ("executed", "failed") else "failed"
+        resp = self._authed_request(
+            "POST",
+            f"/commands/{int(command_id)}/ack",
+            json={"status": ack},
+        )
+        resp.raise_for_status()
+        return dict(resp.json())
+
+    def flush_offline_events(self, batch_size: int = 100) -> dict[str, int]:
+        """Đẩy lô sự kiện ngoại tuyến lên POST /events kèm idempotency_key chống trùng."""
+        size = max(1, min(500, int(batch_size)))
+        accepted = 0
+        duplicates_skipped = 0
+        total_sent = 0
+
+        while True:
+            batch = self.store.get_unsynced_events(limit=size)
+            if not batch:
+                break
+            resp = self._authed_request("POST", "/events", json={"events": batch})
+            resp.raise_for_status()
+            data = resp.json()
+            accepted += int(data.get("accepted", 0))
+            duplicates_skipped += int(data.get("duplicates_skipped", 0))
+            total_sent += len(batch)
+            keys = [str(item["idempotency_key"]) for item in batch]
+            self.store.mark_events_synced(keys)
+            if len(batch) < size:
+                break
+
+        return {
+            "accepted": accepted,
+            "duplicates_skipped": duplicates_skipped,
+            "total_sent": total_sent,
+            "remaining_unsynced": self.store.count_unsynced_events(),
+        }
+
+    def run_sync_cycle(
+        self,
+        *,
+        status: str = "online",
+        quota_used_sec: int = 0,
+        tray_ui_alive: bool = True,
+    ) -> dict[str, Any]:
+        """Thực hiện 1 chu kỳ đồng bộ; khi mất mạng vẫn tiếp tục dùng policy trong cache."""
+        try:
+            heartbeat = self.send_heartbeat(
+                status=status,
+                quota_used_sec=quota_used_sec,
+                tray_ui_alive=tray_ui_alive,
+                auto_sync_policy=True,
+                dispatch_commands=True,
+            )
+            events_result = self.flush_offline_events()
+            categories_synced = 0
+            if not self.store.load_domain_categories():
+                categories_synced = self.sync_domain_categories()
+            cached_policy = self.store.load_policy(
+                hmac_secret=self.policy_hmac_secret or None,
+                strict=False,
+            )
+            return {
+                "online": True,
+                "heartbeat": heartbeat,
+                "events": events_result,
+                "categories_synced": categories_synced,
+                "cached_policy": cached_policy,
+                "unsynced_events": events_result["remaining_unsynced"],
+            }
+        except (CertificatePinningError, PolicyIntegrityError, DeviceRevokedError):
+            # Không bao giờ nuốt lỗi bảo mật / toàn vẹn / thu hồi thiết bị
+            raise
+        except (httpx.RequestError, OSError) as exc:
+            offline_status = (
+                self.offline_monitor.tick_offline().to_dict()
+                if self.offline_monitor is not None
+                else None
+            )
+            cached_policy = self.store.load_policy(
+                hmac_secret=self.policy_hmac_secret or None,
+                strict=False,
+            )
+            return {
+                "online": False,
+                "cached_policy": cached_policy,
+                "unsynced_events": self.store.count_unsynced_events(),
+                "offline_status": offline_status,
+                "error": str(exc),
+            }
+
+    async def listen_commands_ws(
+        self,
+        stop_event: asyncio.Event | None = None,
+        *,
+        reconnect_delay_sec: float = 0.5,
+        max_reconnect_delay_sec: float = 10.0,
+        recv_poll_timeout_sec: float = 0.5,
+    ) -> None:
+        """Lắng nghe kênh WebSocket wss://.../ws/agent/{device_id} để nhận lệnh khẩn < 5s."""
+        stopper = stop_event or asyncio.Event()
+        delay = max(0.05, float(reconnect_delay_sec))
+        max_delay = max(delay, float(max_reconnect_delay_sec))
+        poll_timeout = max(0.05, float(recv_poll_timeout_sec))
+
+        while not stopper.is_set():
+            creds = self._require_credentials()
+            device_id = str(creds["device_id"])
+            used_token = str(creds.get("access_token") or "")
+            headers = {"Authorization": f"Bearer {used_token}"}
+
+            try:
+                async with self.transport.open_websocket(
+                    f"/ws/agent/{device_id}",
+                    headers=headers,
+                ) as ws:
+                    delay = max(0.05, float(reconnect_delay_sec))
+                    while not stopper.is_set():
+                        try:
+                            raw_msg = await asyncio.wait_for(ws.recv(), timeout=poll_timeout)
+                        except asyncio.TimeoutError:
+                            continue
+
+                        try:
+                            frame = json.loads(raw_msg) if isinstance(raw_msg, str) else {}
+                        except ValueError:
+                            continue
+                        if not isinstance(frame, dict):
+                            continue
+
+                        msg_type = frame.get("type")
+                        if msg_type in ("connected", "pong"):
+                            srv_time = parse_iso_utc(frame.get("server_time"))
+                            self._mark_server_contact(srv_time)
+                            if srv_time is not None and self.on_server_time is not None:
+                                self.on_server_time(srv_time, None)
+                            self._ws_connected.set()
+                        elif msg_type == "command":
+                            cmd_id = frame.get("command_id")
+                            cmd_type = str(frame.get("command_type") or "")
+                            cmd_payload = (
+                                frame.get("payload")
+                                if isinstance(frame.get("payload"), dict)
+                                else {}
+                            )
+                            ack_status = await asyncio.to_thread(
+                                self.execute_command, cmd_type, cmd_payload
+                            )
+                            if isinstance(cmd_id, int):
+                                await ws.send(
+                                    json.dumps(
+                                        {
+                                            "type": "command_ack",
+                                            "command_id": cmd_id,
+                                            "status": ack_status,
+                                        }
+                                    )
+                                )
+            except InvalidStatus as exc:
+                self._ws_connected.clear()
+                if stopper.is_set():
+                    break
+                resp = getattr(exc, "response", None)
+                status_code = getattr(resp, "status_code", None)
+                if status_code in (401, 403):
+                    # Starlette/Uvicorn trả HTTP 403 khi gọi websocket.close(code=1008) trước accept()
+                    try:
+                        await asyncio.to_thread(self.refresh_access_token, used_token)
+                        continue
+                    except DeviceRevokedError:
+                        logger.warning("Thiết bị đã bị thu hồi; dừng vòng lặp WebSocket.")
+                        break
+                    except Exception as ref_exc:
+                        logger.warning("Refresh token cho WebSocket thất bại: %s", ref_exc)
+                await asyncio.sleep(delay)
+                delay = min(max_delay, delay * 2.0)
+            except ConnectionClosed as exc:
+                self._ws_connected.clear()
+                if stopper.is_set():
+                    break
+                code = _ws_close_code(exc)
+                if code == 1008:
+                    try:
+                        await asyncio.to_thread(self.refresh_access_token, used_token)
+                        continue
+                    except DeviceRevokedError:
+                        logger.warning("Thiết bị đã bị thu hồi; dừng vòng lặp WebSocket.")
+                        break
+                    except Exception as ref_exc:
+                        logger.warning("Refresh token cho WebSocket thất bại: %s", ref_exc)
+                await asyncio.sleep(delay)
+                delay = min(max_delay, delay * 2.0)
+            except Exception as exc:
+                self._ws_connected.clear()
+                pin_err = extract_pinning_error(exc)
+                if pin_err is not None:
+                    raise pin_err from exc
+                if stopper.is_set():
+                    break
+                logger.debug("WebSocket tạm ngắt kết nối (%s), sẽ thử lại sau %.2fs", exc, delay)
+                await asyncio.sleep(delay)
+                delay = min(max_delay, delay * 2.0)
+
+        self._ws_connected.clear()
+
+    def start_ws_listener(
+        self,
+        *,
+        reconnect_delay_sec: float = 0.25,
+        max_reconnect_delay_sec: float = 10.0,
+        recv_poll_timeout_sec: float = 0.25,
+    ) -> None:
+        """Khởi chạy nền vòng lặp WebSocket trong thread riêng."""
+        if self._ws_thread is not None and self._ws_thread.is_alive():
+            return
+
+        ready = threading.Event()
+        self._ws_connected.clear()
+
+        def _runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            stop_evt = asyncio.Event()
+            self._ws_loop = loop
+            self._ws_stop_event = stop_evt
+            ready.set()
+            try:
+                loop.run_until_complete(
+                    self.listen_commands_ws(
+                        stop_evt,
+                        reconnect_delay_sec=reconnect_delay_sec,
+                        max_reconnect_delay_sec=max_reconnect_delay_sec,
+                        recv_poll_timeout_sec=recv_poll_timeout_sec,
+                    )
+                )
+            except CertificatePinningError as exc:
+                logger.error("WebSocket bị từ chối do lỗi Certificate Pinning: %s", exc)
+            finally:
+                self._ws_connected.clear()
+                loop.close()
+                self._ws_loop = None
+                self._ws_stop_event = None
+
+        self._ws_thread = threading.Thread(
+            target=_runner,
+            name="ogk-ws-listener",
+            daemon=True,
+        )
+        self._ws_thread.start()
+        ready.wait(timeout=2.0)
+
+    def wait_ws_connected(self, timeout: float = 5.0) -> bool:
+        """Chờ kênh WebSocket kết nối thành công và nhận khung 'connected'."""
+        return self._ws_connected.wait(timeout=timeout)
+
+    def stop_ws_listener(self, timeout: float = 5.0) -> None:
+        """Dừng an toàn thread WebSocket từ thread khác bằng call_soon_threadsafe."""
+        loop = self._ws_loop
+        stop_evt = self._ws_stop_event
+        if loop is not None and stop_evt is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(stop_evt.set)
+            except RuntimeError:
+                pass
+        thread = self._ws_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+        self._ws_thread = None
+        self._ws_connected.clear()

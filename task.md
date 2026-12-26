@@ -289,7 +289,7 @@ KidGuard/
 #### N2 — Kết nối Server, Certificate Pinning, Heartbeat & WebSocket
 - [x] **[N2.1]** Cài đặt client HTTPS/WSS dùng **TLS 1.2+** có **Certificate Pinning**: kiểm tra SHA-256 fingerprint của chứng chỉ máy chủ; **từ chối kết nối ngay nếu không khớp**.
 - [x] **[N2.2]** Hoàn thiện luồng ghép đôi (`enrollment` gửi mã 8 ký tự + `device_fingerprint`), tự động refresh access token (hạn 15 phút), gửi **heartbeat mỗi 60 giây**, tự động tải `GET /policy` khi lệch `policy_version` và **xác minh chữ ký HMAC-SHA256** (từ chối áp dụng nếu chính sách bị chỉnh sửa trái phép — F4).
-- [ ] **[N2.3]** Kết nối **WebSocket** nhận lệnh khẩn (`lock_now`, `unlock`, `add_15m`, `wipe_local_data`) có hiệu lực **< 5 giây**. Hoàn thiện **chế độ ngoại tuyến**: tiếp tục áp dụng policy trong bộ nhớ đệm, đếm giờ, đệm sự kiện, và đồng bộ theo lô không trùng lặp (`idempotency_key`) khi có mạng lại. Xử lý lệnh `wipe_local_data` xóa sạch cache cục bộ theo yêu cầu phụ huynh.
+- [x] **[N2.3]** Kết nối **WebSocket** nhận lệnh khẩn (`lock_now`, `unlock`, `add_15m`, `wipe_local_data`) có hiệu lực **< 5 giây**. Hoàn thiện **chế độ ngoại tuyến**: tiếp tục áp dụng policy trong bộ nhớ đệm, đếm giờ, đệm sự kiện, và đồng bộ theo lô không trùng lặp (`idempotency_key`) khi có mạng lại. Xử lý lệnh `wipe_local_data` xóa sạch cache cục bộ theo yêu cầu phụ huynh.
 
 #### N3 — F1: Bộ đếm thời gian sử dụng & Policy Enforcer
 - [ ] **[N3.1]** Thực thi hạn mức sử dụng theo ngày (cấu hình riêng ngày thường & cuối tuần) và ma trận **lịch tuần 7×48** (độ phân giải 30 phút; ngoài khung giờ cho phép khóa phiên trong vòng **≤ 5 giây**).
