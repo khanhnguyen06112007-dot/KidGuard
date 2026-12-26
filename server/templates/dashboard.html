@@ -332,7 +332,9 @@ if (btnGenCode) {
       const cdEl = document.getElementById("enroll-countdown");
       codeEl.textContent = data.code;
       box.style.display = "block";
-      const expiresAt = new Date(data.expires_at).getTime();
+      const rawExpires = String(data.expires_at || "").trim();
+      const hasTz = /(?:Z|[+-]\d{2}:\d{2})$/i.test(rawExpires);
+      const expiresAt = new Date(hasTz ? rawExpires : `${rawExpires}Z`).getTime();
 
       if (enrollTimer) clearInterval(enrollTimer);
       const updateTimer = () => {

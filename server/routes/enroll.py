@@ -90,6 +90,10 @@ def create_enrollment_code(
     db.commit()
     db.refresh(entry)
 
+    expires_at_utc = _ensure_utc(entry.expires_at) or (
+        now_utc + timedelta(minutes=settings.enrollment_code_ttl_minutes)
+    )
+
     write_audit_log(
         db,
         action="enrollment.code_created",
@@ -98,9 +102,15 @@ def create_enrollment_code(
         actor=user,
         child_id=child.id,
         ip_address=client_ip,
-        new_value={"expires_at": entry.expires_at.isoformat()},
+        new_value={"expires_at": expires_at_utc.isoformat()},
     )
-    return EnrollmentCodeOut.model_validate(entry)
+    return EnrollmentCodeOut(
+        code=entry.code,
+        child_id=entry.child_id,
+        expires_at=expires_at_utc,
+        consent_ip=entry.consent_ip,
+        used=entry.used,
+    )
 
 
 @router.post("", response_model=EnrollDeviceResponse, status_code=status.HTTP_201_CREATED)

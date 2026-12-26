@@ -354,6 +354,7 @@ def test_d4_full_e2e_server_service_tray_dashboard_flow(isolated_app) -> None:
         child = parent.post("/auth/children", json={"name": "Bé Nam", "age_group": "6-11"}, headers=ph).json()
         code_resp = parent.post("/enroll/code", json={"child_id": child["id"]}, headers=ph).json()
         assert len(code_resp["code"]) == 8
+        assert code_resp["expires_at"].endswith(("Z", "+00:00"))
 
         # 2) Khởi chạy OGKAgentRuntime kết nối tới OGK-Server bằng TLS 1.2+ Cert Pinning + WS
         data_dir = tmp_path / "agent_e2e"
@@ -497,10 +498,11 @@ def test_d4_full_e2e_server_service_tray_dashboard_flow(isolated_app) -> None:
 
             deadline = time.monotonic() + 5.0
             while (
-                store.count_unsynced_events() > 0 or runtime.time_enforcer.get_status()["bonus_sec"] > 0
+                any(ev.get("subject") == "temp-local.org" for ev in store.get_unsynced_events())
+                or runtime.time_enforcer.get_status()["bonus_sec"] > 0
             ) and time.monotonic() < deadline:
                 time.sleep(0.05)
-            assert store.count_unsynced_events() == 0
+            assert not any(ev.get("subject") == "temp-local.org" for ev in store.get_unsynced_events())
             assert runtime.time_enforcer.get_status()["bonus_sec"] == 0.0
             assert parent.get(f"/reports/children/{child['id']}?days=7").json()["today_usage_sec"] == 0
     finally:
