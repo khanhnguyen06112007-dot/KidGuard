@@ -6,7 +6,7 @@ Lưu trữ cục bộ:
 - Hàng đợi sự kiện ngoại tuyến kèm `idempotency_key` chống trùng (`event_queue`)
 - Bảng phân loại tên miền (`domain_categories`) và kho key-value (`kv_store`)
 
-Ghi chú: Phần bảo vệ Windows ACL & mã hóa bí mật bằng DPAPI sẽ được bổ sung ở [N1.2].
+Ghi chú: Đã tích hợp mã hóa bí mật thiết bị bằng DPAPI / AES-GCM env ([N1.2]).
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from agent.service.acl_setup import dpapi_protect, dpapi_unprotect
 from shared.constants import (
     EVENT_TYPES,
     RETENTION_DAYS,
@@ -131,9 +132,14 @@ def validate_event_subject(event_type: str, subject: str) -> str:
 class LocalStore:
     """SQLite local cache chế độ WAL tại %ProgramData%\\KidGuard\\agent_cache.db."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path | None = None,
+        use_dpapi_local_machine: bool = False,
+    ) -> None:
         self.db_path = Path(db_path) if db_path is not None else default_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._use_local_machine = use_dpapi_local_machine
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -152,6 +158,7 @@ class LocalStore:
                 CREATE TABLE IF NOT EXISTS kv_store (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL,
+                    is_protected INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 );
 
@@ -200,6 +207,15 @@ class LocalStore:
                 );
                 """
             )
+            # Tương thích ngược nếu DB cũ được tạo từ [N1.1] chưa có cột is_protected
+            cols = {
+                str(r[1])
+                for r in cur.execute("PRAGMA table_info(kv_store);").fetchall()
+            }
+            if "is_protected" not in cols:
+                cur.execute(
+                    "ALTER TABLE kv_store ADD COLUMN is_protected INTEGER NOT NULL DEFAULT 0;"
+                )
             self._conn.commit()
 
     def get_journal_mode(self) -> str:
@@ -211,35 +227,81 @@ class LocalStore:
         with self._lock:
             self._conn.close()
 
-    # --- Key-Value cơ bản ---
+    # --- Key-Value & Bí mật thiết bị (DPAPI — [N1.2]) ---
 
-    def set_kv(self, key: str, value: str) -> None:
+    def set_kv(self, key: str, value: str, protect: bool = False) -> None:
+        stored = (
+            dpapi_protect(str(value), use_local_machine=self._use_local_machine)
+            if protect
+            else str(value)
+        )
         now_iso = _utcnow().isoformat()
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO kv_store(key, value, updated_at)
-                VALUES (?, ?, ?)
+                INSERT INTO kv_store(key, value, is_protected, updated_at)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(key) DO UPDATE SET
                     value = excluded.value,
+                    is_protected = excluded.is_protected,
                     updated_at = excluded.updated_at
                 """,
-                (key, str(value), now_iso),
+                (key, stored, 1 if protect else 0, now_iso),
             )
             self._conn.commit()
 
     def get_kv(self, key: str, default: str | None = None) -> str | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT value FROM kv_store WHERE key = ?",
+                "SELECT value, is_protected FROM kv_store WHERE key = ?",
                 (key,),
             ).fetchone()
-        return str(row["value"]) if row is not None else default
+        if row is None:
+            return default
+        if row["is_protected"]:
+            return dpapi_unprotect(str(row["value"]))
+        return str(row["value"])
 
     def delete_kv(self, key: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM kv_store WHERE key = ?", (key,))
             self._conn.commit()
+
+    def save_credentials(
+        self,
+        device_id: str,
+        child_id: int,
+        access_token: str,
+        refresh_token: str,
+        device_fingerprint: str,
+    ) -> None:
+        self.set_kv("device_id", device_id, protect=False)
+        self.set_kv("child_id", str(int(child_id)), protect=False)
+        self.set_kv("device_fingerprint", device_fingerprint, protect=False)
+        self.set_kv("access_token", access_token, protect=True)
+        self.set_kv("refresh_token", refresh_token, protect=True)
+
+    def load_credentials(self) -> dict[str, Any] | None:
+        device_id = self.get_kv("device_id")
+        child_id_raw = self.get_kv("child_id")
+        if not device_id or not child_id_raw:
+            return None
+        return {
+            "device_id": device_id,
+            "child_id": int(child_id_raw),
+            "device_fingerprint": self.get_kv("device_fingerprint", "") or "",
+            "access_token": self.get_kv("access_token", "") or "",
+            "refresh_token": self.get_kv("refresh_token", "") or "",
+        }
+
+    def update_tokens(self, access_token: str, refresh_token: str | None = None) -> None:
+        self.set_kv("access_token", access_token, protect=True)
+        if refresh_token:
+            self.set_kv("refresh_token", refresh_token, protect=True)
+
+    def clear_credentials(self) -> None:
+        for k in ("device_id", "child_id", "access_token", "refresh_token"):
+            self.delete_kv(k)
 
     # --- Bản sao chính sách (policy_version + HMAC-SHA256) ---
 
@@ -439,6 +501,12 @@ class LocalStore:
         ts_iso = ts_utc.astimezone(timezone.utc).isoformat()
         now_iso = _utcnow().isoformat()
 
+        creds = self.load_credentials() if (device_id is None or child_id is None) else None
+        resolved_device_id = device_id or (creds["device_id"] if creds else None)
+        resolved_child_id = (
+            child_id if child_id is not None else (creds["child_id"] if creds else None)
+        )
+
         with self._lock:
             self._conn.execute(
                 """
@@ -450,8 +518,8 @@ class LocalStore:
                 (
                     idem_key,
                     ts_iso,
-                    device_id,
-                    child_id,
+                    resolved_device_id,
+                    resolved_child_id,
                     event_type,
                     safe_subject,
                     max(0, min(86400, int(duration_sec))),
