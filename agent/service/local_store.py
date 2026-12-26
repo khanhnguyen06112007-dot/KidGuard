@@ -6,7 +6,8 @@ Lưu trữ cục bộ:
 - Hàng đợi sự kiện ngoại tuyến kèm `idempotency_key` chống trùng (`event_queue`)
 - Bảng phân loại tên miền (`domain_categories`) và kho key-value (`kv_store`)
 
-Ghi chú: Đã tích hợp mã hóa bí mật thiết bị bằng DPAPI / AES-GCM env ([N1.2]).
+Ghi chú: Đã tích hợp mã hóa bí mật thiết bị bằng DPAPI / AES-GCM env ([N1.2])
+và theo dõi trạng thái mất kết nối ngoại tuyến ([N1.3]).
 """
 
 from __future__ import annotations
@@ -300,8 +301,68 @@ class LocalStore:
             self.set_kv("refresh_token", refresh_token, protect=True)
 
     def clear_credentials(self) -> None:
-        for k in ("device_id", "child_id", "access_token", "refresh_token"):
+        for k in (
+            "device_id",
+            "child_id",
+            "access_token",
+            "refresh_token",
+            "last_online_at",
+            "offline_elapsed_sec",
+        ):
             self.delete_kv(k)
+
+    # --- Theo dõi mốc đồng bộ & thời lượng ngoại tuyến ([N1.3]) ---
+
+    def record_server_contact(self, server_time: datetime | None = None) -> str:
+        """Ghi nhận thời điểm liên lạc server thành công gần nhất và đặt lại bộ đếm offline."""
+        ref = server_time or _utcnow()
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=timezone.utc)
+        iso_ts = ref.astimezone(timezone.utc).isoformat()
+        with self._lock:
+            self.set_kv("last_online_at", iso_ts, protect=False)
+            self.set_kv("offline_elapsed_sec", "0.0", protect=False)
+        return iso_ts
+
+    def accumulate_offline_elapsed(self, delta_sec: float) -> float:
+        """Cộng dồn số giây offline đo bằng đồng hồ đơn điệu (chống lùi đồng hồ Windows)."""
+        with self._lock:
+            raw = self.get_kv("offline_elapsed_sec", "0.0")
+            try:
+                current = max(0.0, float(raw if raw is not None else 0.0))
+            except (TypeError, ValueError):
+                current = 0.0
+            if delta_sec <= 0:
+                return current
+            updated = current + float(delta_sec)
+            self.set_kv("offline_elapsed_sec", f"{updated:.6f}", protect=False)
+            return updated
+
+    def get_offline_tracking_state(self) -> dict[str, Any]:
+        """Đọc mốc lần cuối online (UTC datetime hoặc None) và tổng giây offline đã tích lũy."""
+        with self._lock:
+            raw_last = self.get_kv("last_online_at")
+            raw_elapsed = self.get_kv("offline_elapsed_sec", "0.0")
+
+        last_online_at: datetime | None = None
+        if raw_last:
+            try:
+                parsed = datetime.fromisoformat(str(raw_last))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                last_online_at = parsed.astimezone(timezone.utc)
+            except ValueError:
+                last_online_at = None
+
+        try:
+            elapsed = max(0.0, float(raw_elapsed if raw_elapsed is not None else 0.0))
+        except (TypeError, ValueError):
+            elapsed = 0.0
+
+        return {
+            "last_online_at": last_online_at,
+            "offline_elapsed_sec": elapsed,
+        }
 
     # --- Bản sao chính sách (policy_version + HMAC-SHA256) ---
 
