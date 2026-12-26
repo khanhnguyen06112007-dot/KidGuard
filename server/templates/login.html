@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block body %}
+<main class="auth-wrapper">
+  <section class="auth-card">
+    <h1>Đăng nhập KidGuard</h1>
+    <p class="subtitle">Công cụ đồng hành minh bạch cho gia đình (Phụ huynh &amp; Tài khoản trẻ NT5).</p>
+
+    <div id="login-alert" class="alert alert-danger" style="display: none;"></div>
+
+    <div class="alert alert-info">
+      <strong>Bảo mật F5:</strong> Tài khoản tự động khóa tạm <strong>15 phút</strong> sau <strong>5 lần</strong> nhập sai mật khẩu liên tiếp. Phiên làm việc bảo vệ bằng cookie <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code> và mã chống <code>CSRF</code>.
+    </div>
+
+    <form id="login-form" novalidate>
+      <div class="form-group">
+        <label for="login-email">Email</label>
+        <input id="login-email" name="email" type="email" class="form-control" placeholder="phuhuynh@example.com" required autocomplete="username" />
+      </div>
+      <div class="form-group">
+        <label for="login-password">Mật khẩu</label>
+        <input id="login-password" name="password" type="password" class="form-control" placeholder="Tối thiểu 10 ký tự" required autocomplete="current-password" />
+      </div>
+      <button id="login-submit" type="submit" class="btn btn-primary btn-block">Đăng nhập</button>
+    </form>
+
+    <p class="muted" style="margin-top: 1rem; text-align: center;">
+      Chưa có tài khoản phụ huynh? <a href="/register">Đăng ký ngay</a>
+    </p>
+  </section>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const alertBox = document.getElementById("login-alert");
+  const submitBtn = document.getElementById("login-submit");
+  alertBox.style.display = "none";
+  submitBtn.disabled = true;
+
+  const email = document.getElementById("login-email").value.trim();
+  const password = document.getElementById("login-password").value;
+
+  try {
+    await KidGuard.apiFetch("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    });
+    window.location.href = "/dashboard";
+  } catch (err) {
+    alertBox.style.display = "block";
+    if (err.status === 423) {
+      const waitSec = Number(err.retryAfter || 900);
+      const mins = Math.ceil(waitSec / 60);
+      alertBox.innerHTML = `<strong>Tài khoản đang bị khóa tạm (15 phút sau 5 lần sai):</strong> ${KidGuard.escapeHtml(err.message)} (còn khoảng ${mins} phút).`;
+    } else {
+      alertBox.textContent = err.message || "Đăng nhập thất bại.";
+    }
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+</script>
+{% endblock %}

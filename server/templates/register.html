@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block body %}
+<main class="auth-wrapper">
+  <section class="auth-card">
+    <h1>Đăng ký tài khoản Phụ huynh</h1>
+    <p class="subtitle">Quản lý nhiều trẻ và nhiều thiết bị Windows (mô hình 1 phụ huynh : n trẻ : m thiết bị).</p>
+
+    <div id="register-alert" class="alert alert-danger" style="display: none;"></div>
+
+    <form id="register-form" novalidate>
+      <div class="form-group">
+        <label for="reg-name">Họ và tên phụ huynh (hiển thị làm người đặt luật NT4)</label>
+        <input id="reg-name" name="full_name" type="text" class="form-control" placeholder="Ví dụ: Bố Minh / Mẹ Lan" required />
+      </div>
+      <div class="form-group">
+        <label for="reg-email">Email</label>
+        <input id="reg-email" name="email" type="email" class="form-control" placeholder="phuhuynh@example.com" required autocomplete="username" />
+      </div>
+      <div class="form-group">
+        <label for="reg-password">Mật khẩu (bắt buộc tối thiểu 10 ký tự — Argon2id)</label>
+        <input id="reg-password" name="password" type="password" class="form-control" minlength="10" required autocomplete="new-password" />
+        <small id="pwd-hint" class="muted">Độ dài hiện tại: 0 / 10 ký tự tối thiểu.</small>
+      </div>
+      <button id="register-submit" type="submit" class="btn btn-primary btn-block">Tạo tài khoản</button>
+    </form>
+
+    <p class="muted" style="margin-top: 1rem; text-align: center;">
+      Đã có tài khoản? <a href="/login">Đăng nhập</a>
+    </p>
+  </section>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const pwdInput = document.getElementById("reg-password");
+const pwdHint = document.getElementById("pwd-hint");
+pwdInput.addEventListener("input", () => {
+  const len = pwdInput.value.length;
+  pwdHint.textContent = len >= 10
+    ? `Độ dài hiện tại: ${len} ký tự (đạt chuẩn tối thiểu F5).`
+    : `Độ dài hiện tại: ${len} / 10 ký tự tối thiểu.`;
+});
+
+document.getElementById("register-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const alertBox = document.getElementById("register-alert");
+  const submitBtn = document.getElementById("register-submit");
+  alertBox.style.display = "none";
+
+  const full_name = document.getElementById("reg-name").value.trim();
+  const email = document.getElementById("reg-email").value.trim();
+  const password = pwdInput.value;
+  if (password.length < 10) {
+    alertBox.style.display = "block";
+    alertBox.textContent = "Mật khẩu phải có tối thiểu 10 ký tự theo tiêu chuẩn bảo mật F5.";
+    return;
+  }
+
+  submitBtn.disabled = true;
+  try {
+    await KidGuard.apiFetch("/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ full_name, email, password }),
+    });
+    window.location.href = "/dashboard";
+  } catch (err) {
+    alertBox.style.display = "block";
+    alertBox.textContent = err.message || "Đăng ký thất bại.";
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+</script>
+{% endblock %}

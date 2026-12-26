@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import ssl
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from server.config import get_settings
 from server.database import SessionLocal, init_db, retention_cleanup_loop, seed_domain_categories
-from server.routes import audit, auth, commands, enroll, events, heartbeat, policy, reports, requests
+from server.routes import audit, auth, commands, dashboard, enroll, events, heartbeat, policy, reports, requests
 from server.security import get_client_ip, ip_rate_limiter
 
 
@@ -51,7 +53,7 @@ def create_app() -> FastAPI:
 
     @application.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
-        if request.url.path != "/health":
+        if request.url.path != "/health" and not request.url.path.startswith("/static/"):
             client_ip = get_client_ip(request)
             limit = get_settings().rate_limit_per_minute
             allowed, retry_after = ip_rate_limiter.check(
@@ -72,6 +74,11 @@ def create_app() -> FastAPI:
     def health_check() -> dict[str, str]:
         return {"status": "ok", "service": "kidguard-server"}
 
+    static_dir = Path(__file__).resolve().parent / "static"
+    if static_dir.is_dir():
+        application.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    application.include_router(dashboard.router)
     application.include_router(auth.router)
     application.include_router(enroll.router)
     application.include_router(policy.router)

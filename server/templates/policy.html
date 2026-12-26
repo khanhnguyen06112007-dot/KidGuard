@@ -1,0 +1,451 @@
+{% extends "base.html" %}
+{% block body %}
+<main class="container">
+  <section class="child-bar">
+    <div>
+      <h1 style="margin: 0; font-size: 1.3rem; color: var(--primary-dark);">⚙️ Cấu hình chính sách cho {{ selected_child.name }}</h1>
+      <div class="muted">
+        Phiên bản hiện hành: <strong>v{{ policy.version }}</strong> · Chữ ký toàn vẹn HMAC-SHA256: <code>{{ policy.hmac_signature[:16] }}...</code>
+      </div>
+    </div>
+    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+      {% if is_parent_or_admin %}
+      <button type="button" class="btn btn-outline btn-sm" id="btn-reset-policy">Đặt lại mặc định</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-save-policy">💾 Lưu chính sách (tăng version &amp; ký HMAC)</button>
+      {% else %}
+      <span class="badge badge-info">Chế độ chỉ xem (NT5)</span>
+      {% endif %}
+    </div>
+  </section>
+
+  <!-- 1. Hạn mức thời gian & Cấu hình chung (F1) -->
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">⏱️ 1. Hạn mức sử dụng theo ngày &amp; Chính sách ngoại tuyến (F1)</h2>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label for="weekday-quota">Hạn mức ngày thường (Thứ 2 – Thứ 6, phút)</label>
+        <input id="weekday-quota" type="number" min="1" max="1440" class="form-control" value="{{ rules.weekday_quota_minutes }}" {% if not is_parent_or_admin %}disabled{% endif %} />
+      </div>
+      <div class="form-group">
+        <label for="weekend-quota">Hạn mức cuối tuần (Thứ 7 – CN, phút)</label>
+        <input id="weekend-quota" type="number" min="1" max="1440" class="form-control" value="{{ rules.weekend_quota_minutes }}" {% if not is_parent_or_admin %}disabled{% endif %} />
+      </div>
+      <div class="form-group">
+        <label for="grace-sec">Thời gian ân hạn lưu bài (giây)</label>
+        <input id="grace-sec" type="number" min="10" max="300" class="form-control" value="{{ rules.grace_period_sec }}" {% if not is_parent_or_admin %}disabled{% endif %} />
+      </div>
+      <div class="form-group">
+        <label for="idle-sec">Ngưỡng không thao tác (idle, giây)</label>
+        <input id="idle-sec" type="number" min="30" max="1800" class="form-control" value="{{ rules.idle_threshold_sec }}" {% if not is_parent_or_admin %}disabled{% endif %} />
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label for="expire-mode">Chính sách hết hạn khi mất mạng N ngày</label>
+        <select id="expire-mode" class="form-control" {% if not is_parent_or_admin %}disabled{% endif %}>
+          <option value="fail-closed" {% if rules.expire_mode == 'fail-closed' %}selected{% endif %}>fail-closed (khóa tạm, vẫn giữ NT6)</option>
+          <option value="fail-open" {% if rules.expire_mode == 'fail-open' %}selected{% endif %}>fail-open (nới lỏng ưu tiên học tập)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="expire-days">Ngưỡng số ngày mất kết nối (N ngày)</label>
+        <input id="expire-days" type="number" min="1" max="30" class="form-control" value="{{ rules.expire_days }}" {% if not is_parent_or_admin %}disabled{% endif %} />
+      </div>
+      <div class="form-group">
+        <label for="rule-author">Tên người đặt quy tắc (hiển thị cho trẻ — NT4)</label>
+        <input id="rule-author" type="text" class="form-control" value="{{ rules.rule_author or user.full_name or 'Phụ huynh' }}" {% if not is_parent_or_admin %}disabled{% endif %} />
+      </div>
+      <div class="form-group">
+        <label for="policy-note">Ghi chú thay đổi (ghi vào Audit Log NT5)</label>
+        <input id="policy-note" type="text" class="form-control" placeholder="Ví dụ: Tăng thêm giờ học cuối tuần" {% if not is_parent_or_admin %}disabled{% endif %} />
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Lưới Lịch tuần 7x48 trực quan -->
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">📅 2. Lịch tuần 7×48 (mỗi ô = 30 phút · xanh = cho phép, xám = khóa)</h2>
+      {% if is_parent_or_admin %}
+      <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-outline btn-sm" id="btn-sched-default">Giờ học (07:00–21:00)</button>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-sched-all">Mở cả tuần</button>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-sched-none">Khóa cả tuần</button>
+      </div>
+      {% endif %}
+    </div>
+    <p class="muted" style="margin-top: 0;">Bấm hoặc giữ chuột kéo trên lưới để bật/tắt nhanh từng khung 30 phút. Trên điện thoại có thể vuốt ngang lưới.</p>
+    <div class="schedule-scroll">
+      <div id="schedule-grid" class="schedule-grid"></div>
+    </div>
+  </section>
+
+  <div class="grid-2">
+    <!-- 3. Kiểm soát ứng dụng (Tên + SHA-256) & Ngân sách nhóm ứng dụng -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">🖥️ 3. Kiểm soát Ứng dụng (Tên + SHA-256) &amp; Ngân sách nhóm</h2>
+      </div>
+      <div class="form-group">
+        <label for="app-mode">Chế độ kiểm soát ứng dụng</label>
+        <select id="app-mode" class="form-control" {% if not is_parent_or_admin %}disabled{% endif %}>
+          <option value="blocklist" {% if rules.app_rules.mode == 'blocklist' %}selected{% endif %}>Blocklist (chặn các ứng dụng trong danh sách)</option>
+          <option value="allowlist" {% if rules.app_rules.mode == 'allowlist' %}selected{% endif %}>Allowlist (chỉ cho phép ứng dụng trong danh sách)</option>
+        </select>
+      </div>
+
+      {% if is_parent_or_admin %}
+      <div style="border: 1px solid var(--border); border-radius: 10px; padding: 0.8rem; background: var(--surface-alt); margin-bottom: 0.9rem;">
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom: 0.5rem;">
+            <label for="new-app-list">Thêm vào danh sách</label>
+            <select id="new-app-list" class="form-control">
+              <option value="blocked">Danh sách chặn (Blocked)</option>
+              <option value="allowed">Danh sách cho phép (Allowed)</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.5rem;">
+            <label for="new-app-name">Tên tiến trình (.exe)</label>
+            <input id="new-app-name" class="form-control" placeholder="game.exe hoặc notepad.exe" />
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom: 0.5rem;">
+          <label for="new-app-sha">Mã băm SHA-256 (tùy chọn — 64 ký tự hex chống đổi tên tệp)</label>
+          <input id="new-app-sha" class="form-control" placeholder="Để trống nếu chỉ lọc theo tên" maxlength="64" />
+        </div>
+        <div class="form-row">
+          <div class="form-group" style="margin-bottom: 0;">
+            <label for="new-app-reason">Lý do hiển thị cho trẻ (NT4)</label>
+            <input id="new-app-reason" class="form-control" placeholder="Ví dụ: Chỉ chơi trò chơi vào cuối tuần" />
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-app" style="flex: 0 0 auto;">+ Thêm ứng dụng</button>
+        </div>
+      </div>
+      {% endif %}
+
+      <h4 style="margin: 0.5rem 0 0.3rem;">Danh sách ứng dụng bị chặn</h4>
+      <div id="blocked-apps-list" class="chip-list"></div>
+
+      <h4 style="margin: 0.85rem 0 0.3rem;">Danh sách ứng dụng được phép</h4>
+      <div id="allowed-apps-list" class="chip-list"></div>
+
+      <hr style="border: none; border-top: 1px solid var(--border); margin: 1rem 0;" />
+      <h4 style="margin: 0 0 0.45rem;">Ngân sách thời gian theo nhóm ứng dụng</h4>
+      {% if is_parent_or_admin %}
+      <div class="form-row" style="margin-bottom: 0.65rem;">
+        <input id="new-grp-name" class="form-control" placeholder="Tên nhóm (vd: games, study)" />
+        <input id="new-grp-mins" type="number" min="1" max="1440" class="form-control" placeholder="Phút/ngày (trống = không giới hạn)" />
+        <input id="new-grp-apps" class="form-control" placeholder="App cách nhau dấu phẩy (game.exe, steam.exe)" />
+        <button type="button" class="btn btn-outline btn-sm" id="btn-add-group" style="flex: 0 0 auto;">+ Thêm nhóm</button>
+      </div>
+      {% endif %}
+      <div id="app-groups-list"></div>
+    </section>
+
+    <!-- 4. Lọc Website theo 6 nhóm phân loại, SafeSearch & NT6 -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="card-title">🌐 4. Lọc Tên miền (6 nhóm tuổi), SafeSearch &amp; NT6</h2>
+      </div>
+      <div class="alert alert-success" style="font-size: 0.84rem;">
+        <strong>Miễn chặn vĩnh viễn NT6:</strong> {{ nt6_exempt_domains | join(', ') }} luôn được phép truy cập để bảo đảm an toàn &amp; học tập cho trẻ.
+      </div>
+
+      <div class="form-group">
+        <label for="domain-age-group">Nhóm tuổi áp dụng</label>
+        <select id="domain-age-group" class="form-control" {% if not is_parent_or_admin %}disabled{% endif %}>
+          <option value="6-11" {% if rules.domain_rules.age_group == '6-11' %}selected{% endif %}>6–11 tuổi (mặc định chặn MXH &amp; Không phù hợp)</option>
+          <option value="12-15" {% if rules.domain_rules.age_group == '12-15' %}selected{% endif %}>12–15 tuổi</option>
+          <option value="16+" {% if rules.domain_rules.age_group == '16+' %}selected{% endif %}>16+ tuổi</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label>Các nhóm nội dung bị chặn (6 nhóm phân loại F2):</label>
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.45rem; margin-top: 0.35rem;">
+          {% for cat in domain_categories %}
+          <label style="font-weight: 500; display: flex; align-items: center; gap: 0.4rem;">
+            <input type="checkbox" class="js-cat-cb" value="{{ cat }}" {% if cat in rules.domain_rules.blocked_categories %}checked{% endif %} {% if not is_parent_or_admin %}disabled{% endif %} />
+            <span>{{ domain_category_labels.get(cat, cat) }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="form-group" style="display: flex; gap: 1.2rem; flex-wrap: wrap;">
+        <label style="font-weight: 600; display: flex; align-items: center; gap: 0.4rem;">
+          <input type="checkbox" id="cb-safesearch" {% if rules.domain_rules.enforce_safesearch %}checked{% endif %} {% if not is_parent_or_admin %}disabled{% endif %} />
+          Cưỡng chế SafeSearch (Google/Bing/YouTube)
+        </label>
+        <label style="font-weight: 600; display: flex; align-items: center; gap: 0.4rem;">
+          <input type="checkbox" id="cb-block-doh" {% if rules.domain_rules.block_doh_endpoints %}checked{% endif %} {% if not is_parent_or_admin %}disabled{% endif %} />
+          Chặn điểm cuối DoH vượt lọc DNS
+        </label>
+      </div>
+
+      <div class="form-group">
+        <label for="blocked-domains-input">Tên miền chặn thủ công (mỗi dòng 1 tên miền, tự chặn tên miền con)</label>
+        <textarea id="blocked-domains-input" rows="3" class="form-control" placeholder="example-game.test&#10;social-site.test" {% if not is_parent_or_admin %}disabled{% endif %}>{{ rules.domain_rules.blocked_domains | join('\n') }}</textarea>
+      </div>
+
+      <div class="form-group">
+        <label for="allowed-domains-input">Tên miền ngoại lệ luôn cho phép (mỗi dòng 1 tên miền)</label>
+        <textarea id="allowed-domains-input" rows="3" class="form-control" placeholder="khanacademy.org&#10;wikipedia.org" {% if not is_parent_or_admin %}disabled{% endif %}>{{ rules.domain_rules.allowed_domains | join('\n') }}</textarea>
+      </div>
+
+      <div>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-load-categories">🔍 Tra cứu danh mục ≥ 200 tên miền hệ thống</button>
+        <div id="cat-browser" style="margin-top: 0.6rem; display: none;"></div>
+      </div>
+    </section>
+  </div>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CHILD_ID = {{ selected_child.id }};
+const CAN_EDIT = {{ 'true' if is_parent_or_admin else 'false' }};
+const state = {{ rules_json | safe }};
+
+const DAYS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"];
+let isDragging = false;
+let dragTargetValue = 1;
+
+function renderScheduleGrid() {
+  const grid = document.getElementById("schedule-grid");
+  grid.innerHTML = "";
+  const corner = document.createElement("div");
+  corner.className = "sched-head";
+  corner.textContent = "Ngày / Giờ";
+  grid.appendChild(corner);
+
+  for (let s = 0; s < 48; s++) {
+    const h = document.createElement("div");
+    h.className = "sched-head";
+    h.textContent = s % 2 === 0 ? String(s / 2).padStart(2, "0") : "";
+    h.title = `${String(Math.floor(s / 2)).padStart(2, "0")}:${s % 2 === 0 ? "00" : "30"}`;
+    grid.appendChild(h);
+  }
+
+  for (let d = 0; d < 7; d++) {
+    const dayLbl = document.createElement("div");
+    dayLbl.className = "sched-day";
+    dayLbl.textContent = DAYS[d];
+    grid.appendChild(dayLbl);
+
+    for (let s = 0; s < 48; s++) {
+      const cell = document.createElement("div");
+      const val = Number(state.weekly_schedule[d][s]) === 1 ? 1 : 0;
+      cell.className = "sched-cell" + (val ? " allowed" : "");
+      cell.dataset.day = d;
+      cell.dataset.slot = s;
+      const startStr = `${String(Math.floor(s / 2)).padStart(2, "0")}:${s % 2 === 0 ? "00" : "30"}`;
+      cell.title = `${DAYS[d]} ${startStr} (${val ? "Cho phép" : "Khóa"})`;
+
+      if (CAN_EDIT) {
+        cell.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          isDragging = true;
+          dragTargetValue = state.weekly_schedule[d][s] ? 0 : 1;
+          state.weekly_schedule[d][s] = dragTargetValue;
+          cell.classList.toggle("allowed", Boolean(dragTargetValue));
+        });
+        cell.addEventListener("mouseenter", () => {
+          if (!isDragging) return;
+          state.weekly_schedule[d][s] = dragTargetValue;
+          cell.classList.toggle("allowed", Boolean(dragTargetValue));
+        });
+      }
+      grid.appendChild(cell);
+    }
+  }
+}
+document.addEventListener("mouseup", () => { isDragging = false; });
+
+function renderAppLists() {
+  const renderList = (containerId, arr, keyName) => {
+    const el = document.getElementById(containerId);
+    if (!arr || arr.length === 0) {
+      el.innerHTML = '<span class="muted">Chưa có mục nào.</span>';
+      return;
+    }
+    el.innerHTML = arr
+      .map((item, idx) => {
+        const shaPart = item.sha256 ? ` · SHA256:${item.sha256.slice(0, 8)}...` : "";
+        const delBtn = CAN_EDIT ? `<button type="button" data-list="${keyName}" data-idx="${idx}" title="Xóa">×</button>` : "";
+        return `<span class="chip">${KidGuard.escapeHtml(item.name)}${KidGuard.escapeHtml(shaPart)}${delBtn}</span>`;
+      })
+      .join("");
+    el.querySelectorAll("button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.app_rules[btn.dataset.list].splice(Number(btn.dataset.idx), 1);
+        renderAppLists();
+      });
+    });
+  };
+  renderList("blocked-apps-list", state.app_rules.blocked_apps, "blocked_apps");
+  renderList("allowed-apps-list", state.app_rules.allowed_apps, "allowed_apps");
+
+  const grpEl = document.getElementById("app-groups-list");
+  const groups = state.app_rules.app_group_budgets || [];
+  if (groups.length === 0) {
+    grpEl.innerHTML = '<span class="muted">Chưa cấu hình ngân sách nhóm ứng dụng.</span>';
+  } else {
+    grpEl.innerHTML = groups
+      .map((g, idx) => {
+        const lim = g.daily_limit_minutes ? `${g.daily_limit_minutes} phút/ngày` : "Không giới hạn";
+        const delBtn = CAN_EDIT ? `<button type="button" class="btn btn-outline btn-sm js-del-grp" data-idx="${idx}">Xóa</button>` : "";
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:0.45rem 0;border-bottom:1px solid var(--border);gap:0.5rem;">
+          <div><strong>${KidGuard.escapeHtml(g.group)}</strong> (${lim})<div class="muted">${KidGuard.escapeHtml((g.apps || []).join(", "))}</div></div>
+          ${delBtn}
+        </div>`;
+      })
+      .join("");
+    grpEl.querySelectorAll(".js-del-grp").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.app_rules.app_group_budgets.splice(Number(btn.dataset.idx), 1);
+        renderAppLists();
+      });
+    });
+  }
+}
+
+if (CAN_EDIT) {
+  document.getElementById("btn-sched-default").addEventListener("click", () => {
+    state.weekly_schedule = Array.from({ length: 7 }, () => Array.from({ length: 48 }, (_, s) => (s >= 14 && s <= 41 ? 1 : 0)));
+    renderScheduleGrid();
+  });
+  document.getElementById("btn-sched-all").addEventListener("click", () => {
+    state.weekly_schedule = Array.from({ length: 7 }, () => Array(48).fill(1));
+    renderScheduleGrid();
+  });
+  document.getElementById("btn-sched-none").addEventListener("click", () => {
+    state.weekly_schedule = Array.from({ length: 7 }, () => Array(48).fill(0));
+    renderScheduleGrid();
+  });
+
+  document.getElementById("btn-add-app").addEventListener("click", () => {
+    const target = document.getElementById("new-app-list").value === "allowed" ? "allowed_apps" : "blocked_apps";
+    const name = document.getElementById("new-app-name").value.trim();
+    const sha = document.getElementById("new-app-sha").value.trim().toLowerCase() || null;
+    const reason = document.getElementById("new-app-reason").value.trim();
+    if (!name) {
+      KidGuard.showToast("Vui lòng nhập tên ứng dụng.", "warning");
+      return;
+    }
+    if (sha && !/^[0-9a-f]{64}$/.test(sha)) {
+      KidGuard.showToast("SHA-256 phải gồm đúng 64 ký tự hex (0-9, a-f).", "danger");
+      return;
+    }
+    state.app_rules[target].push({ name, sha256: sha, reason });
+    document.getElementById("new-app-name").value = "";
+    document.getElementById("new-app-sha").value = "";
+    document.getElementById("new-app-reason").value = "";
+    renderAppLists();
+  });
+
+  document.getElementById("btn-add-group").addEventListener("click", () => {
+    const group = document.getElementById("new-grp-name").value.trim();
+    const minsRaw = document.getElementById("new-grp-mins").value.trim();
+    const apps = document.getElementById("new-grp-apps").value.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!group || apps.length === 0) {
+      KidGuard.showToast("Nhập tên nhóm và ít nhất 1 ứng dụng.", "warning");
+      return;
+    }
+    state.app_rules.app_group_budgets = state.app_rules.app_group_budgets || [];
+    state.app_rules.app_group_budgets.push({
+      group,
+      daily_limit_minutes: minsRaw ? Number(minsRaw) : null,
+      apps,
+    });
+    document.getElementById("new-grp-name").value = "";
+    document.getElementById("new-grp-mins").value = "";
+    document.getElementById("new-grp-apps").value = "";
+    renderAppLists();
+  });
+
+  document.getElementById("btn-save-policy").addEventListener("click", async () => {
+    const splitLines = (id) => document.getElementById(id).value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const blockedCats = Array.from(document.querySelectorAll(".js-cat-cb:checked")).map((cb) => cb.value);
+    const payload = {
+      rules: {
+        weekday_quota_minutes: Number(document.getElementById("weekday-quota").value),
+        weekend_quota_minutes: Number(document.getElementById("weekend-quota").value),
+        weekly_schedule: state.weekly_schedule,
+        app_rules: {
+          mode: document.getElementById("app-mode").value,
+          blocked_apps: state.app_rules.blocked_apps || [],
+          allowed_apps: state.app_rules.allowed_apps || [],
+          app_group_budgets: state.app_rules.app_group_budgets || [],
+        },
+        domain_rules: {
+          age_group: document.getElementById("domain-age-group").value,
+          blocked_categories: blockedCats,
+          blocked_domains: splitLines("blocked-domains-input"),
+          allowed_domains: splitLines("allowed-domains-input"),
+          enforce_safesearch: document.getElementById("cb-safesearch").checked,
+          block_doh_endpoints: document.getElementById("cb-block-doh").checked,
+        },
+        grace_period_sec: Number(document.getElementById("grace-sec").value),
+        idle_threshold_sec: Number(document.getElementById("idle-sec").value),
+        warning_thresholds_min: state.warning_thresholds_min || [10, 5, 1],
+        expire_mode: document.getElementById("expire-mode").value,
+        expire_days: Number(document.getElementById("expire-days").value),
+        rule_author: document.getElementById("rule-author").value.trim() || "Phụ huynh",
+      },
+      note: document.getElementById("policy-note").value.trim(),
+    };
+
+    try {
+      const updated = await KidGuard.apiFetch(`/policy/children/${CHILD_ID}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      KidGuard.showToast(`Đã lưu chính sách v${updated.version} (đã ký HMAC & ghi Audit Log)!`, "success");
+      setTimeout(() => window.location.reload(), 800);
+    } catch (err) {
+      KidGuard.showToast(err.message, "danger");
+    }
+  });
+
+  document.getElementById("btn-reset-policy").addEventListener("click", async () => {
+    if (!confirm("Đặt lại chính sách về cấu hình mặc định theo nhóm tuổi?")) return;
+    try {
+      const updated = await KidGuard.apiFetch(`/policy/children/${CHILD_ID}/reset`, { method: "POST" });
+      KidGuard.showToast(`Đã đặt lại chính sách (v${updated.version}).`, "success");
+      setTimeout(() => window.location.reload(), 700);
+    } catch (err) {
+      KidGuard.showToast(err.message, "danger");
+    }
+  });
+}
+
+document.getElementById("btn-load-categories").addEventListener("click", async () => {
+  const box = document.getElementById("cat-browser");
+  if (box.style.display === "block") {
+    box.style.display = "none";
+    return;
+  }
+  try {
+    const res = await KidGuard.apiFetch("/policy/domain-categories?page=1&page_size=250");
+    const counts = {};
+    for (const item of res.items || []) {
+      counts[item.category] = (counts[item.category] || 0) + 1;
+    }
+    const summary = Object.entries(counts).map(([k, v]) => `<span class="badge badge-info" style="margin:2px;">${KidGuard.escapeHtml(k)}: ${v}</span>`).join(" ");
+    const sampleRows = (res.items || []).slice(0, 30).map((it) => `<tr><td><code>${KidGuard.escapeHtml(it.domain)}</code></td><td>${KidGuard.escapeHtml(it.category)}</td><td>${it.is_nt6_exempt ? "NT6" : (it.is_doh_endpoint ? "DoH" : "—")}</td></tr>`).join("");
+    box.innerHTML = `<div style="margin-bottom:0.5rem;"><strong>Tổng cộng: ${res.total} tên miền</strong><br/>${summary}</div>
+      <div class="table-wrap" style="max-height:220px;overflow:auto;"><table><thead><tr><th>Tên miền</th><th>Nhóm</th><th>Cờ</th></tr></thead><tbody>${sampleRows}</tbody></table></div>`;
+    box.style.display = "block";
+  } catch (err) {
+    KidGuard.showToast(err.message, "danger");
+  }
+});
+
+renderScheduleGrid();
+renderAppLists();
+</script>
+{% endblock %}

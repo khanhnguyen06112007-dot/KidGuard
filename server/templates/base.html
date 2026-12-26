@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="csrf-token" content="{{ csrf_token or '' }}" />
+  <title>{{ page_title or "KidGuard (OpenGuard Kids)" }}</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="{{ '/dashboard' if user else '/login' }}">
+        <span class="brand-badge">🛡️ KidGuard</span>
+        <span>OpenGuard Kids</span>
+      </a>
+
+      {% if user %}
+      <nav class="nav-links" aria-label="Điều hướng chính">
+        <a href="/dashboard{% if selected_child %}?child_id={{ selected_child.id }}{% endif %}" class="{% if active_nav == 'dashboard' %}active{% endif %}">Tổng quan</a>
+        {% if selected_child %}
+        <a href="/dashboard/children/{{ selected_child.id }}/policy" class="{% if active_nav == 'policy' %}active{% endif %}">Chính sách &amp; Lịch 7×48</a>
+        <a href="/dashboard/children/{{ selected_child.id }}/reports" class="{% if active_nav == 'reports' %}active{% endif %}">Báo cáo &amp; Kiểm toán</a>
+        {% endif %}
+      </nav>
+      <div class="user-area">
+        <span>{{ user.full_name or user.email }}</span>
+        <span class="role-pill">
+          {% if user.role == 'parent' %}Phụ huynh{% elif user.role == 'child-view' %}Trẻ (chỉ xem NT5){% else %}Admin{% endif %}
+        </span>
+        <button id="btn-logout" type="button" class="btn btn-sm btn-ghost-light">Đăng xuất</button>
+      </div>
+      {% else %}
+      <nav class="nav-links">
+        <a href="/login">Đăng nhập</a>
+        <a href="/register">Đăng ký phụ huynh</a>
+      </nav>
+      {% endif %}
+    </div>
+  </header>
+
+  {% block body %}{% endblock %}
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="/static/js/app.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
