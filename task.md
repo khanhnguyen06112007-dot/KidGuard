@@ -334,8 +334,8 @@ KidGuard/
 - [x] **[D3.2]** **Cập nhật hoàn chỉnh mục "Hướng dẫn cài đặt & Sử dụng" trong `README.md`** bằng các câu lệnh thực tế đã kiểm chứng từ đầu đến cuối (yêu cầu môi trường, cài `requirements.txt`, sinh TLS cert & cấu hình `.env`, chạy Server, cài Windows Service & cấu hình ACL/DNS `127.0.0.1`, khởi chạy Tray UI, ghép đôi thiết bị, chạy bộ test).
 
 #### D4 — Kiểm thử tích hợp End-to-End (E2E) & Chốt sản phẩm ngày 27/12
-- [ ] **[D4.1]** Chạy kiểm thử toàn trình trên Windows 10/11 đối chiếu từng tiêu chí nghiệm thu **F1–F5 & NT1–NT6**; xử lý toàn bộ lỗi tích hợp phát sinh (ghi rõ từng bug đã fix trong commit message).
-- [ ] **[D4.2]** Rà soát repo sạch sẽ (không file rác, không lộ secret/DB cá nhân), tick `[x]` toàn bộ các task đã hoàn thành, commit đúng mẫu trên `main`, push GitHub, kiểm tra rồi nhắn **`Xong`** lên group Zalo **trước `23:00` ngày `27/12/2026`** để cả nhóm sẵn sàng quay video demo ngày `28/12`.
+- [x] **[D4.1]** Chạy kiểm thử toàn trình trên Windows 10/11 đối chiếu từng tiêu chí nghiệm thu **F1–F5 & NT1–NT6**; xử lý toàn bộ lỗi tích hợp phát sinh (ghi rõ từng bug đã fix trong commit message).
+- [x] **[D4.2]** Rà soát repo sạch sẽ (không file rác, không lộ secret/DB cá nhân), tick `[x]` toàn bộ các task đã hoàn thành, commit đúng mẫu trên `main`, push GitHub, kiểm tra rồi nhắn **`Xong`** lên group Zalo **trước `23:00` ngày `27/12/2026`** để cả nhóm sẵn sàng quay video demo ngày `28/12`.
 
 ---
 
