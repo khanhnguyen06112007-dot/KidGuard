@@ -1,10 +1,10 @@
-"""[N3.1–N3.2] F1: Bộ đếm hạn mức ngày, lịch tuần 7x48 & thời gian thực (GetLastInputInfo).
+"""[N3.1–N3.3] F1: Bộ đếm hạn mức ngày, lịch 7x48, idle 5p, cảnh báo 10/5/1p & ân hạn 60s.
 
-- [N3.1] Thực thi hạn mức riêng ngày thường/cuối tuần, ma trận lịch tuần 7x48
-  (ngoài giờ khóa <= 5s), `lock_active_user_session()` tương thích Session 0.
-- [N3.2] Đếm thời gian sử dụng thực qua Win32 API `GetLastInputInfo` + kiểm tra
-  session lock (`WTSQuerySessionInformationW` / `OpenInputDesktop`) + phối hợp
-  tín hiệu từ Tray UI: không tính giờ khi máy khóa hoặc idle >= 5 phút.
+- [N3.1] Hạn mức riêng ngày thường/cuối tuần, ma trận lịch 7x48, khóa Session 0.
+- [N3.2] Thời gian thực qua Win32 `GetLastInputInfo` + kiểm tra session lock + loại trừ idle >= 5p.
+- [N3.3] Cảnh báo trước 10/5/1 phút (không phát giả 10p/5p khi hạn mức <= mốc),
+  khoảng ân hạn 60 giây để trẻ lưu bài (giữ `_used_sec <= total_limit` để `add_15m`
+  cho trọn 900s), và bảo toàn chức năng khẩn cấp hệ điều hành (NT6).
 """
 
 from __future__ import annotations
@@ -18,7 +18,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from agent.service.local_store import LocalStore
-from shared.constants import IDLE_THRESHOLD_SEC, default_policy_rules
+from shared.constants import (
+    GRACE_PERIOD_SEC,
+    IDLE_THRESHOLD_SEC,
+    WARNING_THRESHOLDS_MIN,
+    default_policy_rules,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +229,16 @@ class TimeEnforcer:
 
     def _idle_threshold_sec(self) -> float:
         return float(max(30, int(self._policy_rules.get("idle_threshold_sec", IDLE_THRESHOLD_SEC))))
+
+    def _grace_period_sec(self) -> float:
+        return float(max(0, int(self._policy_rules.get("grace_period_sec", GRACE_PERIOD_SEC))))
+
+    def _warning_thresholds_min(self) -> list[int]:
+        raw = self._policy_rules.get("warning_thresholds_min")
+        if not isinstance(raw, list) or not raw:
+            return list(WARNING_THRESHOLDS_MIN)
+        cleaned = sorted({int(x) for x in raw if int(x) > 0}, reverse=True)
+        return cleaned or list(WARNING_THRESHOLDS_MIN)
 
     def update_tray_activity(
         self,
@@ -492,18 +507,81 @@ class TimeEnforcer:
 
             total_limit = self.daily_limit_sec(local_dt) + self._bonus_sec
             if is_counting and delta_sec > 0.0:
-                self._used_sec += delta_sec
+                if self._grace_started_mono is None:
+                    self._used_sec += delta_sec
+                else:
+                    # Giữ trần _used_sec ở total_limit trong suốt khoảng ân hạn 60s
+                    # để nếu phụ huynh gửi add_15m thì trẻ nhận trọn 900 giây.
+                    self._used_sec = min(self._used_sec, total_limit)
                 self._persist_state(force=False)
 
+            remaining = max(0.0, total_limit - self._used_sec)
+
+            # Cảnh báo các mốc 10, 5, 1 phút (chỉ phát nếu tổng hạn mức > mốc * 60)
+            if not self._locked and remaining > 0.0:
+                for mark in self._warning_thresholds_min():
+                    if total_limit <= mark * 60:
+                        continue
+                    if remaining <= mark * 60 and mark not in self._warnings_sent:
+                        self._warnings_sent.add(mark)
+                        self._persist_state(force=True)
+                        self._emit_event("quota_warning", f"remaining_{mark}m", int(remaining))
+                        self._notify(
+                            {
+                                "type": "quota_warning",
+                                "subject": f"remaining_{mark}m",
+                                "minutes_remaining": mark,
+                                "remaining_sec": round(remaining, 2),
+                                "reason": f"Còn khoảng {mark} phút sử dụng máy tính trong ngày.",
+                                "rule_author": self._rule_author(),
+                                "nt6_os_emergency_preserved": True,
+                                "ts": _utc_now().isoformat(),
+                            }
+                        )
+
             if self._used_sec >= total_limit:
-                self._engage_lock(
-                    "quota",
-                    "Đã sử dụng hết hạn mức thời gian trong ngày.",
-                    "quota_exceeded",
-                )
-                self._persist_state(force=True)
-            elif self._lock_source == "quota":
-                self._clear_lock()
+                self._used_sec = min(self._used_sec, total_limit)
+                grace_sec = self._grace_period_sec()
+                if grace_sec <= 0.0:
+                    self._grace_started_mono = None
+                    self._engage_lock(
+                        "quota",
+                        "Đã sử dụng hết hạn mức thời gian trong ngày.",
+                        "quota_exceeded",
+                    )
+                    self._persist_state(force=True)
+                elif self._grace_started_mono is None:
+                    self._grace_started_mono = now_mono
+                    self._persist_state(force=True)
+                    self._emit_event("quota_warning", "grace_period_started", int(grace_sec))
+                    self._notify(
+                        {
+                            "type": "grace_period",
+                            "subject": "grace_period_started",
+                            "grace_remaining_sec": round(grace_sec, 1),
+                            "reason": (
+                                f"Đã hết giờ sử dụng hôm nay. Em có {int(grace_sec)} giây "
+                                "ân hạn để lưu bài trước khi khóa màn hình."
+                            ),
+                            "rule_author": self._rule_author(),
+                            "nt6_os_emergency_preserved": True,
+                            "ts": _utc_now().isoformat(),
+                        }
+                    )
+                else:
+                    grace_elapsed = now_mono - self._grace_started_mono
+                    if grace_elapsed >= grace_sec:
+                        self._grace_started_mono = None
+                        self._engage_lock(
+                            "quota",
+                            "Đã hết hạn mức ngày và kết thúc khoảng ân hạn 60 giây.",
+                            "quota_exceeded",
+                        )
+                        self._persist_state(force=True)
+            else:
+                self._grace_started_mono = None
+                if self._lock_source == "quota":
+                    self._clear_lock()
 
             return self.get_status(local_dt=local_dt)
 
@@ -521,6 +599,12 @@ class TimeEnforcer:
                 activity_state = "idle"
             else:
                 activity_state = "active"
+            grace_remaining = 0.0
+            in_grace = False
+            if self._grace_started_mono is not None and not self._locked:
+                in_grace = True
+                grace_elapsed = max(0.0, float(self._monotonic_fn()) - self._grace_started_mono)
+                grace_remaining = max(0.0, self._grace_period_sec() - grace_elapsed)
             return {
                 "date_key": self._date_key,
                 "used_sec": round(self._used_sec, 2),
@@ -532,6 +616,9 @@ class TimeEnforcer:
                 "locked": self._locked,
                 "lock_source": self._lock_source,
                 "lock_reason": self._lock_reason,
+                "in_grace_period": in_grace,
+                "grace_remaining_sec": round(grace_remaining, 2),
+                "warnings_sent": sorted(self._warnings_sent),
                 "idle_sec": round(self._last_idle_sec, 2),
                 "idle_threshold_sec": idle_limit,
                 "is_idle": is_idle,
