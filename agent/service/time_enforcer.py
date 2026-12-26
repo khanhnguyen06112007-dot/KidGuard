@@ -1,14 +1,10 @@
-"""[N3.1] F1: Bộ đếm hạn mức theo ngày (ngày thường/cuối tuần) & lịch tuần 7x48.
+"""[N3.1–N3.2] F1: Bộ đếm hạn mức ngày, lịch tuần 7x48 & thời gian thực (GetLastInputInfo).
 
-- Thực thi hạn mức riêng ngày thường (`weekday_quota_minutes`) và cuối tuần
-  (`weekend_quota_minutes`).
-- Thực thi ma trận lịch tuần 7x48 (độ phân giải 30 phút); ngoài khung giờ cho phép
-  khóa phiên trong vòng <= 5 giây (ngay ở nhịp tick hiện tại).
-- Hàm `lock_active_user_session()` an toàn cả trong Session 0 (LocalSystem Windows Service
-  dùng `WTSDisconnectSession`) lẫn phiên người dùng tương tác (`LockWorkStation`).
-- Quản lý `_lock_source` (`none`/`manual`/`schedule`/`quota`/`offline_expired`) để tự mở
-  cờ khóa khi điều kiện hết hạn/lịch được giải tỏa.
-- Hỗ trợ `reset_local_data()` cho lệnh `wipe_local_data` để RAM không ghi đè lại SQLite.
+- [N3.1] Thực thi hạn mức riêng ngày thường/cuối tuần, ma trận lịch tuần 7x48
+  (ngoài giờ khóa <= 5s), `lock_active_user_session()` tương thích Session 0.
+- [N3.2] Đếm thời gian sử dụng thực qua Win32 API `GetLastInputInfo` + kiểm tra
+  session lock (`WTSQuerySessionInformationW` / `OpenInputDesktop`) + phối hợp
+  tín hiệu từ Tray UI: không tính giờ khi máy khóa hoặc idle >= 5 phút.
 """
 
 from __future__ import annotations
@@ -22,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from agent.service.local_store import LocalStore
-from shared.constants import default_policy_rules
+from shared.constants import IDLE_THRESHOLD_SEC, default_policy_rules
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +29,83 @@ def _local_now() -> datetime:
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def get_system_idle_seconds() -> float:
+    """Đo số giây không có thao tác chuột/bàn phím qua Win32 GetLastInputInfo."""
+    if sys.platform != "win32":
+        return 0.0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        lii = LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+            return 0.0
+        tick_count = ctypes.windll.kernel32.GetTickCount()
+        elapsed_ms = (tick_count - lii.dwTime) & 0xFFFFFFFF
+        return float(elapsed_ms) / 1000.0
+    except Exception:
+        return 0.0
+
+
+def is_session_locked() -> bool:
+    """Kiểm tra màn hình/phiên người dùng có đang bị khóa (tương thích Session 0)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        wtsapi32 = ctypes.windll.wtsapi32
+        user32 = ctypes.windll.user32
+
+        console_session_id = kernel32.WTSGetActiveConsoleSessionId()
+        if console_session_id != 0xFFFFFFFF:
+            # WTSConnectState = 8; 0 = WTSActive
+            buf = ctypes.c_void_p()
+            bytes_ret = wintypes.DWORD(0)
+            wtsapi32.WTSQuerySessionInformationW.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            wtsapi32.WTSQuerySessionInformationW.restype = wintypes.BOOL
+            if wtsapi32.WTSQuerySessionInformationW(
+                None, console_session_id, 8, ctypes.byref(buf), ctypes.byref(bytes_ret)
+            ):
+                try:
+                    if buf.value and bytes_ret.value >= ctypes.sizeof(ctypes.c_int):
+                        state = ctypes.cast(buf, ctypes.POINTER(ctypes.c_int)).contents.value
+                        if state != 0:
+                            return True
+                finally:
+                    wtsapi32.WTSFreeMemory(buf)
+
+        # Kiểm tra bổ sung bằng OpenInputDesktop khi chạy ở phiên tương tác (không phải Session 0)
+        proc_session = wintypes.DWORD(0)
+        in_session_zero = False
+        if kernel32.ProcessIdToSessionId(
+            kernel32.GetCurrentProcessId(), ctypes.byref(proc_session)
+        ):
+            in_session_zero = proc_session.value == 0
+
+        if not in_session_zero:
+            DESKTOP_SWITCHDESKTOP = 0x0100
+            hdesk = user32.OpenInputDesktop(0, False, DESKTOP_SWITCHDESKTOP)
+            if not hdesk:
+                return True
+            user32.CloseDesktop(hdesk)
+        return False
+    except Exception:
+        return False
 
 
 def lock_active_user_session() -> dict[str, Any]:
@@ -107,6 +180,8 @@ class TimeEnforcer:
         policy_rules: dict[str, Any] | None = None,
         policy_id: int | None = None,
         lock_fn: Callable[[], Any] | None = None,
+        idle_fn: Callable[[], float] | None = None,
+        session_locked_fn: Callable[[], bool] | None = None,
         on_notification: Callable[[dict[str, Any]], None] | None = None,
         monotonic_fn: Callable[[], float] = time.monotonic,
         local_now_fn: Callable[[], datetime] | None = None,
@@ -115,6 +190,8 @@ class TimeEnforcer:
         self._policy_rules: dict[str, Any] = dict(policy_rules or default_policy_rules())
         self._policy_id = policy_id
         self._lock_fn = lock_fn or lock_active_user_session
+        self._idle_fn = idle_fn or get_system_idle_seconds
+        self._session_locked_fn = session_locked_fn or is_session_locked
         self._on_notification = on_notification
         self._monotonic_fn = monotonic_fn
         self._local_now_fn = local_now_fn or _local_now
@@ -136,7 +213,58 @@ class TimeEnforcer:
         self._offline_expired: bool = False
         self._offline_expired_reason: str = ""
 
+        # Tín hiệu hoạt động mới nhất do Tray UI gửi lên (phục vụ Session 0)
+        self._tray_idle_sec: float | None = None
+        self._tray_session_locked: bool | None = None
+        self._tray_activity_mono: float | None = None
+        self._last_idle_sec: float = 0.0
+        self._last_session_locked: bool = False
+
         self._load_state_for_date(self._date_key)
+
+    def _idle_threshold_sec(self) -> float:
+        return float(max(30, int(self._policy_rules.get("idle_threshold_sec", IDLE_THRESHOLD_SEC))))
+
+    def update_tray_activity(
+        self,
+        idle_sec: float | None = None,
+        session_locked: bool | None = None,
+    ) -> None:
+        """Nhận số giây idle và trạng thái khóa màn hình từ Tray UI (chạy trong phiên user)."""
+        with self._lock:
+            if idle_sec is not None:
+                self._tray_idle_sec = max(0.0, float(idle_sec))
+            if session_locked is not None:
+                self._tray_session_locked = bool(session_locked)
+            self._tray_activity_mono = float(self._monotonic_fn())
+
+    def _sample_activity(self, now_mono: float) -> tuple[float, bool]:
+        use_tray = (
+            self._tray_activity_mono is not None
+            and (now_mono - self._tray_activity_mono) <= 15.0
+        )
+        wts_locked = False
+        try:
+            wts_locked = bool(self._session_locked_fn())
+        except Exception:
+            wts_locked = False
+
+        if use_tray and self._tray_session_locked is not None:
+            sess_locked = bool(self._tray_session_locked) or wts_locked
+        else:
+            sess_locked = wts_locked
+
+        if use_tray and self._tray_idle_sec is not None:
+            idle_sec = float(self._tray_idle_sec)
+        else:
+            try:
+                idle_sec = max(0.0, float(self._idle_fn()))
+            except Exception:
+                idle_sec = 0.0
+
+        self._last_idle_sec = idle_sec
+        self._last_session_locked = sess_locked
+        return idle_sec, sess_locked
 
     def _rule_author(self) -> str:
         author = str(self._policy_rules.get("rule_author") or "").strip()
@@ -358,8 +486,12 @@ class TimeEnforcer:
             if self._lock_source == "manual":
                 return self.get_status(local_dt=local_dt)
 
+            idle_sec, sess_locked = self._sample_activity(now_mono)
+            idle_limit = self._idle_threshold_sec()
+            is_counting = (not self._locked) and (not sess_locked) and (idle_sec < idle_limit)
+
             total_limit = self.daily_limit_sec(local_dt) + self._bonus_sec
-            if not self._locked and delta_sec > 0.0:
+            if is_counting and delta_sec > 0.0:
                 self._used_sec += delta_sec
                 self._persist_state(force=False)
 
@@ -381,6 +513,14 @@ class TimeEnforcer:
             base_limit = self.daily_limit_sec(dt)
             total_limit = base_limit + self._bonus_sec
             remaining = max(0.0, total_limit - self._used_sec)
+            idle_limit = self._idle_threshold_sec()
+            is_idle = self._last_idle_sec >= idle_limit
+            if self._locked or self._last_session_locked:
+                activity_state = "locked"
+            elif is_idle:
+                activity_state = "idle"
+            else:
+                activity_state = "active"
             return {
                 "date_key": self._date_key,
                 "used_sec": round(self._used_sec, 2),
@@ -392,6 +532,11 @@ class TimeEnforcer:
                 "locked": self._locked,
                 "lock_source": self._lock_source,
                 "lock_reason": self._lock_reason,
+                "idle_sec": round(self._last_idle_sec, 2),
+                "idle_threshold_sec": idle_limit,
+                "is_idle": is_idle,
+                "session_locked": self._last_session_locked,
+                "activity_state": activity_state,
                 "rule_author": self._rule_author(),
                 "nt6_os_emergency_preserved": True,
             }
