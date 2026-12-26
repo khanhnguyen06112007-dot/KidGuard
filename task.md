@@ -282,7 +282,7 @@ KidGuard/
 **Vai trò:** `OGK-Agent — Windows Service`, Local Cache/ACL, Kết nối TLS Pinning/WS, Bộ đếm F1, Lọc App/DNS F2 & Kênh IPC.
 
 #### N1 — Kho dữ liệu cục bộ, ACL & Chính sách hết hạn
-- [ ] **[N1.1]** Xây dựng SQLite local cache tại `%ProgramData%\KidGuard\` lưu bản sao chính sách gần nhất (`policy_version` + HMAC), trạng thái quota đã dùng trong ngày và hàng đợi sự kiện ngoại tuyến kèm `idempotency_key`.
+- [x] **[N1.1]** Xây dựng SQLite local cache tại `%ProgramData%\KidGuard\` lưu bản sao chính sách gần nhất (`policy_version` + HMAC), trạng thái quota đã dùng trong ngày và hàng đợi sự kiện ngoại tuyến kèm `idempotency_key`.
 - [ ] **[N1.2]** Viết `agent/service/acl_setup.py` áp đặt **Windows ACL** (`win32security`/`icacls`) cho thư mục `%ProgramData%\KidGuard\` đảm bảo **chỉ `SYSTEM` và `Administrators` được phép ghi** (tài khoản trẻ không thể sửa đổi/xóa dữ liệu agent). Bảo vệ token/bí mật thiết bị bằng **DPAPI** (`win32crypt`) hoặc AES-GCM không hardcode khóa.
 - [ ] **[N1.3]** Cài đặt **chính sách hết hạn khi mất kết nối N ngày** (cấu hình rõ `EXPIRE_MODE`: `fail-open` hoặc `fail-closed` sau `N` ngày mất mạng, mặc định chọn rõ 1 phương án và ghi chú lập luận bảo vệ khi vấn đáp).
 
