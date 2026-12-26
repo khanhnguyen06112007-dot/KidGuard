@@ -1,0 +1,397 @@
+"""[N3.1] F1: Bộ đếm hạn mức theo ngày (ngày thường/cuối tuần) & lịch tuần 7x48.
+
+- Thực thi hạn mức riêng ngày thường (`weekday_quota_minutes`) và cuối tuần
+  (`weekend_quota_minutes`).
+- Thực thi ma trận lịch tuần 7x48 (độ phân giải 30 phút); ngoài khung giờ cho phép
+  khóa phiên trong vòng <= 5 giây (ngay ở nhịp tick hiện tại).
+- Hàm `lock_active_user_session()` an toàn cả trong Session 0 (LocalSystem Windows Service
+  dùng `WTSDisconnectSession`) lẫn phiên người dùng tương tác (`LockWorkStation`).
+- Quản lý `_lock_source` (`none`/`manual`/`schedule`/`quota`/`offline_expired`) để tự mở
+  cờ khóa khi điều kiện hết hạn/lịch được giải tỏa.
+- Hỗ trợ `reset_local_data()` cho lệnh `wipe_local_data` để RAM không ghi đè lại SQLite.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from agent.service.local_store import LocalStore
+from shared.constants import default_policy_rules
+
+logger = logging.getLogger(__name__)
+
+
+def _local_now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def lock_active_user_session() -> dict[str, Any]:
+    """Khóa phiên người dùng đang hoạt động (tương thích Session 0 của LocalSystem)."""
+    if sys.platform != "win32":
+        return {
+            "ok": False,
+            "method": "unsupported_platform",
+            "nt6_os_emergency_preserved": True,
+        }
+
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        wtsapi32 = ctypes.windll.wtsapi32
+
+        proc_session = wintypes.DWORD(0)
+        in_session_zero = False
+        if kernel32.ProcessIdToSessionId(
+            kernel32.GetCurrentProcessId(), ctypes.byref(proc_session)
+        ):
+            in_session_zero = proc_session.value == 0
+
+        if in_session_zero:
+            console_session_id = kernel32.WTSGetActiveConsoleSessionId()
+            if console_session_id == 0xFFFFFFFF:
+                return {
+                    "ok": False,
+                    "method": "wts_no_active_console",
+                    "nt6_os_emergency_preserved": True,
+                }
+            wtsapi32.WTSDisconnectSession.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.BOOL,
+            ]
+            wtsapi32.WTSDisconnectSession.restype = wintypes.BOOL
+            ok = bool(wtsapi32.WTSDisconnectSession(None, console_session_id, False))
+            return {
+                "ok": ok,
+                "method": "WTSDisconnectSession",
+                "session_id": int(console_session_id),
+                "nt6_os_emergency_preserved": True,
+            }
+
+        ok = bool(user32.LockWorkStation())
+        return {
+            "ok": ok,
+            "method": "LockWorkStation",
+            "session_id": int(proc_session.value),
+            "nt6_os_emergency_preserved": True,
+        }
+    except Exception as exc:
+        logger.warning("Không khóa được phiên người dùng Windows: %s", exc)
+        return {
+            "ok": False,
+            "method": "win32_error",
+            "error": str(exc),
+            "nt6_os_emergency_preserved": True,
+        }
+
+
+class TimeEnforcer:
+    """Bộ thực thi hạn mức thời gian sử dụng và ma trận lịch tuần 7x48 (F1)."""
+
+    def __init__(
+        self,
+        store: LocalStore | None = None,
+        policy_rules: dict[str, Any] | None = None,
+        policy_id: int | None = None,
+        lock_fn: Callable[[], Any] | None = None,
+        on_notification: Callable[[dict[str, Any]], None] | None = None,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        local_now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.store = store
+        self._policy_rules: dict[str, Any] = dict(policy_rules or default_policy_rules())
+        self._policy_id = policy_id
+        self._lock_fn = lock_fn or lock_active_user_session
+        self._on_notification = on_notification
+        self._monotonic_fn = monotonic_fn
+        self._local_now_fn = local_now_fn or _local_now
+        self._lock = threading.RLock()
+
+        now_local = self._local_now_fn()
+        self._date_key: str = now_local.date().isoformat()
+        self._used_sec: float = 0.0
+        self._bonus_sec: float = 0.0
+        self._app_group_used: dict[str, float] = {}
+        self._warnings_sent: set[int] = set()
+        self._grace_started_mono: float | None = None
+        self._last_tick_mono: float = float(self._monotonic_fn())
+        self._last_persist_mono: float = self._last_tick_mono
+
+        self._locked: bool = False
+        self._lock_source: str = "none"
+        self._lock_reason: str = ""
+        self._offline_expired: bool = False
+        self._offline_expired_reason: str = ""
+
+        self._load_state_for_date(self._date_key)
+
+    def _rule_author(self) -> str:
+        author = str(self._policy_rules.get("rule_author") or "").strip()
+        return author or "Phụ huynh"
+
+    def _load_state_for_date(self, date_key: str) -> None:
+        if self.store is None:
+            return
+        state = self.store.load_quota_state(date_key)
+        self._used_sec = max(0.0, float(state.get("used_sec", 0.0)))
+        self._bonus_sec = max(0.0, float(state.get("bonus_sec", 0.0)))
+        raw_groups = state.get("app_group_used") or {}
+        self._app_group_used = {
+            str(k): max(0.0, float(v)) for k, v in raw_groups.items()
+        }
+        self._warnings_sent = {int(x) for x in (state.get("warnings_sent") or [])}
+
+    def _persist_state(self, force: bool = False) -> None:
+        if self.store is None:
+            return
+        now_mono = float(self._monotonic_fn())
+        if not force and (now_mono - self._last_persist_mono) < 5.0:
+            return
+        self.store.save_quota_state(
+            date_key=self._date_key,
+            used_sec=self._used_sec,
+            bonus_sec=self._bonus_sec,
+            app_group_used=self._app_group_used,
+            warnings_sent=sorted(self._warnings_sent),
+        )
+        self._last_persist_mono = now_mono
+
+    def _emit_event(self, event_type: str, subject: str, duration_sec: int = 0) -> None:
+        if self.store is None:
+            return
+        try:
+            self.store.enqueue_event(
+                event_type=event_type,
+                subject=subject,
+                duration_sec=duration_sec,
+                policy_id=self._policy_id,
+            )
+        except Exception as exc:
+            logger.warning("Không ghi được sự kiện %s/%s: %s", event_type, subject, exc)
+
+    def _notify(self, payload: dict[str, Any]) -> None:
+        if self._on_notification is None:
+            return
+        try:
+            self._on_notification(payload)
+        except Exception as exc:
+            logger.warning("Callback thông báo TimeEnforcer lỗi: %s", exc)
+
+    def _roll_date_if_needed(self, local_dt: datetime) -> None:
+        new_key = local_dt.date().isoformat()
+        if new_key == self._date_key:
+            return
+        self._persist_state(force=True)
+        self._date_key = new_key
+        self._used_sec = 0.0
+        self._bonus_sec = 0.0
+        self._app_group_used = {}
+        self._warnings_sent = set()
+        self._grace_started_mono = None
+        if self._lock_source == "quota":
+            self._locked = False
+            self._lock_source = "none"
+            self._lock_reason = ""
+        self._load_state_for_date(new_key)
+
+    def update_policy(self, rules: dict[str, Any], policy_id: int | None = None) -> None:
+        with self._lock:
+            self._policy_rules = dict(rules or default_policy_rules())
+            if policy_id is not None:
+                self._policy_id = policy_id
+
+    def daily_limit_sec(self, local_dt: datetime | None = None) -> float:
+        """Tính hạn mức ngày (giây) theo ngày thường (Mon-Fri) hoặc cuối tuần (Sat-Sun)."""
+        dt = local_dt or self._local_now_fn()
+        if dt.weekday() >= 5:
+            minutes = int(self._policy_rules.get("weekend_quota_minutes", 120))
+        else:
+            minutes = int(self._policy_rules.get("weekday_quota_minutes", 90))
+        return float(max(60, minutes * 60))
+
+    def is_within_schedule(self, local_dt: datetime | None = None) -> bool:
+        """Kiểm tra thời điểm hiện tại có nằm trong khung cho phép của ma trận 7x48 hay không."""
+        dt = local_dt or self._local_now_fn()
+        matrix = self._policy_rules.get("weekly_schedule")
+        if not isinstance(matrix, list) or len(matrix) != 7:
+            return True
+        row = matrix[dt.weekday()]
+        if not isinstance(row, list) or len(row) != 48:
+            return True
+        slot = dt.hour * 2 + (1 if dt.minute >= 30 else 0)
+        return int(row[slot]) == 1
+
+    def _engage_lock(self, source: str, reason: str, event_subject: str) -> None:
+        already_same = self._locked and self._lock_source == source
+        self._locked = True
+        self._lock_source = source
+        self._lock_reason = reason
+        if not already_same:
+            try:
+                self._lock_fn()
+            except Exception as exc:
+                logger.warning("lock_fn thất bại (%s): %s", source, exc)
+            self._emit_event("locked", event_subject)
+            self._notify(
+                {
+                    "type": "locked",
+                    "source": source,
+                    "subject": event_subject,
+                    "reason": reason,
+                    "rule_author": self._rule_author(),
+                    "nt6_os_emergency_preserved": True,
+                    "ts": _utc_now().isoformat(),
+                }
+            )
+
+    def _clear_lock(self) -> None:
+        self._locked = False
+        self._lock_source = "none"
+        self._lock_reason = ""
+
+    def trigger_manual_lock(self, reason: str = "Phụ huynh yêu cầu khóa máy ngay.") -> None:
+        with self._lock:
+            self._engage_lock("manual", reason, "parent_lock_now")
+
+    def trigger_unlock(self) -> None:
+        with self._lock:
+            self._clear_lock()
+            self._grace_started_mono = None
+            self._emit_event("override_granted", "parent_unlock")
+            self._notify(
+                {
+                    "type": "override_granted",
+                    "subject": "parent_unlock",
+                    "reason": "Phụ huynh đã mở khóa phiên sử dụng.",
+                    "rule_author": self._rule_author(),
+                    "ts": _utc_now().isoformat(),
+                }
+            )
+
+    def add_bonus_minutes(self, minutes: int = 15, reason: str = "Phụ huynh cộng thêm giờ.") -> float:
+        added_sec = max(0.0, float(int(minutes) * 60))
+        with self._lock:
+            self._bonus_sec += added_sec
+            self._grace_started_mono = None
+            if self._lock_source == "quota":
+                self._clear_lock()
+            self._persist_state(force=True)
+            self._emit_event("override_granted", f"add_{int(minutes)}m", int(added_sec))
+            self._notify(
+                {
+                    "type": "override_granted",
+                    "subject": f"add_{int(minutes)}m",
+                    "minutes_added": int(minutes),
+                    "reason": reason,
+                    "rule_author": self._rule_author(),
+                    "ts": _utc_now().isoformat(),
+                }
+            )
+            return self._bonus_sec
+
+    def set_offline_expired(self, expired: bool, reason: str = "") -> None:
+        with self._lock:
+            self._offline_expired = bool(expired)
+            self._offline_expired_reason = reason or (
+                "Thiết bị mất kết nối máy chủ quá hạn (fail-closed)."
+            )
+            if self._offline_expired:
+                self._engage_lock("offline_expired", self._offline_expired_reason, "offline_expired")
+            elif self._lock_source == "offline_expired":
+                self._clear_lock()
+
+    def reset_local_data(self) -> None:
+        """Xóa sạch trạng thái RAM (dùng khi nhận lệnh wipe_local_data)."""
+        with self._lock:
+            self._used_sec = 0.0
+            self._bonus_sec = 0.0
+            self._app_group_used = {}
+            self._warnings_sent = set()
+            self._grace_started_mono = None
+            self._last_tick_mono = float(self._monotonic_fn())
+            self._last_persist_mono = self._last_tick_mono
+            self._clear_lock()
+
+    def tick(self) -> dict[str, Any]:
+        """Thực thi 1 nhịp đếm thời gian và kiểm tra lịch 7x48 / quota."""
+        with self._lock:
+            now_mono = float(self._monotonic_fn())
+            delta_sec = max(0.0, now_mono - self._last_tick_mono)
+            self._last_tick_mono = now_mono
+
+            local_dt = self._local_now_fn()
+            self._roll_date_if_needed(local_dt)
+
+            if self._offline_expired:
+                self._engage_lock(
+                    "offline_expired",
+                    self._offline_expired_reason,
+                    "offline_expired",
+                )
+                return self.get_status(local_dt=local_dt)
+
+            within_schedule = self.is_within_schedule(local_dt)
+            if not within_schedule:
+                self._engage_lock(
+                    "schedule",
+                    "Ngoài khung giờ cho phép theo lịch tuần 7x48.",
+                    "outside_schedule",
+                )
+                return self.get_status(local_dt=local_dt)
+
+            if self._lock_source == "schedule":
+                self._clear_lock()
+
+            if self._lock_source == "manual":
+                return self.get_status(local_dt=local_dt)
+
+            total_limit = self.daily_limit_sec(local_dt) + self._bonus_sec
+            if not self._locked and delta_sec > 0.0:
+                self._used_sec += delta_sec
+                self._persist_state(force=False)
+
+            if self._used_sec >= total_limit:
+                self._engage_lock(
+                    "quota",
+                    "Đã sử dụng hết hạn mức thời gian trong ngày.",
+                    "quota_exceeded",
+                )
+                self._persist_state(force=True)
+            elif self._lock_source == "quota":
+                self._clear_lock()
+
+            return self.get_status(local_dt=local_dt)
+
+    def get_status(self, local_dt: datetime | None = None) -> dict[str, Any]:
+        with self._lock:
+            dt = local_dt or self._local_now_fn()
+            base_limit = self.daily_limit_sec(dt)
+            total_limit = base_limit + self._bonus_sec
+            remaining = max(0.0, total_limit - self._used_sec)
+            return {
+                "date_key": self._date_key,
+                "used_sec": round(self._used_sec, 2),
+                "base_limit_sec": base_limit,
+                "bonus_sec": round(self._bonus_sec, 2),
+                "limit_sec": total_limit,
+                "remaining_sec": round(remaining, 2),
+                "within_schedule": self.is_within_schedule(dt),
+                "locked": self._locked,
+                "lock_source": self._lock_source,
+                "lock_reason": self._lock_reason,
+                "rule_author": self._rule_author(),
+                "nt6_os_emergency_preserved": True,
+            }
