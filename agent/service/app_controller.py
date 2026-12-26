@@ -171,7 +171,11 @@ class AppController:
         if self.store is None:
             return
         clean_subj = str(subject or "").strip()
-        if not clean_subj or " - " in clean_subj:
+        if (
+            not clean_subj
+            or " - " in clean_subj
+            or any(tok in clean_subj for tok in ("/", "\\", "://", "?", "#", "&", "="))
+        ):
             return
         try:
             self.store.enqueue_event(
