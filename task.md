@@ -308,7 +308,7 @@ KidGuard/
 
 #### N6 — Windows Service (`pywin32`), Kênh IPC cục bộ & Kiểm thử Agent
 - [x] **[N6.1]** Đóng gói `OGK-Agent` thành **Windows Service** chạy dưới quyền **`LocalSystem`** bằng `pywin32` (`win32serviceutil`), kèm `scripts/install_service.py` cấu hình **Service Recovery Options** của SCM để tự khởi động lại khi sự cố (tuyệt đối không ẩn tiến trình, không ẩn dịch vụ, không rootkit).
-- [ ] **[N6.2]** Mở kênh **IPC cục bộ** (`HTTP 127.0.0.1` có local bearer token hoặc Named Pipe) cho phép Tray UI: lấy thời gian còn lại, nhận sự kiện cảnh báo/bị chặn, gửi yêu cầu `'Xin thêm giờ'` / `'Báo chặn nhầm'`, và đọc dữ liệu báo cáo/audit cục bộ. Cài đặt cơ chế **chống lạm dụng (F5)**: theo dõi heartbeat từ Tray UI; **nếu không thể hiển thị biểu tượng Tray UI, Service phải tự dừng**.
+- [x] **[N6.2]** Mở kênh **IPC cục bộ** (`HTTP 127.0.0.1` có local bearer token hoặc Named Pipe) cho phép Tray UI: lấy thời gian còn lại, nhận sự kiện cảnh báo/bị chặn, gửi yêu cầu `'Xin thêm giờ'` / `'Báo chặn nhầm'`, và đọc dữ liệu báo cáo/audit cục bộ. Cài đặt cơ chế **chống lạm dụng (F5)**: theo dõi heartbeat từ Tray UI; **nếu không thể hiển thị biểu tượng Tray UI, Service phải tự dừng**.
 - [ ] **[N6.3]** Viết và chạy `tests/test_agent.py` xác nhận pass các tiêu chí nghiệm thu: đặt quota 3 phút khóa đúng hạn, lịch 7×48 khóa ≤ 5s, lùi đồng hồ 3 giờ không tăng quota, đổi tên `notepad.exe` → `game.exe` vẫn nhận diện đúng qua SHA-256, `nslookup` trả về bản ghi SafeSearch, chặn **≥ 95%** trong bộ 50 tên miền kiểm thử và **0 dương tính giả** trên 20 tên miền giáo dục, đồng bộ sự kiện offline không trùng lặp. Sau đó tick `[x]` các task đã xong, commit đúng mẫu trên `main`, push GitHub, kiểm tra rồi nhắn **`Xong`** lên group Zalo (trước `09:00` ngày `27/12`).
 
 ---

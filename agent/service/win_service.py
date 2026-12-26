@@ -38,6 +38,11 @@ if str(REPO_ROOT) not in sys.path:
 from agent.service.app_controller import AppController
 from agent.service.config import AgentConfig, OfflineExpiryMonitor
 from agent.service.dns_proxy import DomainPolicyEngine, LocalDNSProxyServer
+from agent.service.ipc_server import (
+    LocalIPCServer,
+    TrayWatchdog,
+    load_or_create_ipc_token,
+)
 from agent.service.local_store import LocalStore
 from agent.service.sync_client import (
     CertificatePinningError,
@@ -71,6 +76,11 @@ class OGKAgentRuntime:
         sync_client: SyncClient | None = None,
         enable_dns: bool = True,
         enable_ws: bool = True,
+        enable_ipc: bool = True,
+        enforce_f5: bool = True,
+        tray_startup_grace_sec: float = 30.0,
+        tray_heartbeat_timeout_sec: float = 20.0,
+        apply_ipc_acl: bool = False,
         enforce_tick_sec: float = 1.0,
         sync_interval_sec: float | None = None,
         max_notifications: int = 200,
@@ -88,6 +98,9 @@ class OGKAgentRuntime:
 
         self.enable_dns = bool(enable_dns)
         self.enable_ws = bool(enable_ws)
+        self.enable_ipc = bool(enable_ipc)
+        self.enforce_f5 = bool(enforce_f5)
+        self.apply_ipc_acl = bool(apply_ipc_acl)
         self.enforce_tick_sec = max(0.05, float(enforce_tick_sec))
         self.sync_interval_sec = (
             max(1.0, float(sync_interval_sec))
@@ -95,6 +108,15 @@ class OGKAgentRuntime:
             else float(self.config.heartbeat_interval_sec)
         )
         self._on_stop_requested = on_stop_requested
+
+        self.tray_watchdog = TrayWatchdog(
+            startup_grace_sec=tray_startup_grace_sec,
+            heartbeat_timeout_sec=tray_heartbeat_timeout_sec,
+            enforce_f5=self.enforce_f5,
+        )
+        self.ipc_token_path: Path | None = None
+        self.ipc_token: str = ""
+        self.ipc_server: LocalIPCServer | None = None
 
         self._notif_lock = threading.RLock()
         self._notif_seq = 0
@@ -334,6 +356,31 @@ class OGKAgentRuntime:
                 )
                 self.dns_proxy = None
 
+        if self.enable_ipc:
+            try:
+                self.ipc_token_path, self.ipc_token = load_or_create_ipc_token(
+                    self.config.data_dir,
+                    apply_acl=self.apply_ipc_acl,
+                )
+                self.ipc_server = LocalIPCServer(
+                    self,
+                    self.ipc_token,
+                    host=self.config.ipc_host,
+                    port=self.config.ipc_port,
+                    watchdog=self.tray_watchdog,
+                )
+                self.ipc_server.start()
+                logger.info(
+                    "IPC Server đang lắng nghe tại http://%s:%s",
+                    self.ipc_server.host,
+                    self.ipc_server.bound_port,
+                )
+            except Exception as exc:
+                logger.warning("Không khởi động được IPC Server: %s", exc)
+                self.ipc_server = None
+
+        self.tray_watchdog.reset_start_time()
+
         if self.enable_ws and self.sync_client is not None:
             if self.store.load_credentials() is not None:
                 self.sync_client.start_ws_listener()
@@ -357,6 +404,24 @@ class OGKAgentRuntime:
     def _run_loop(self) -> None:
         try:
             while not self._stop_event.is_set():
+                # Cơ chế chống chế độ ẩn (F5): nếu Tray UI mất nhịp tim hoặc ẩn -> tự dừng
+                wd = self.tray_watchdog.check()
+                if wd["should_stop"]:
+                    logger.warning(
+                        "F5 anti-stealth kích hoạt (%s): OGK-Agent chủ động dừng.",
+                        wd["stop_reason"],
+                    )
+                    self.push_notification(
+                        {
+                            "type": "service_stopping_f5",
+                            "subject": str(wd["stop_reason"]),
+                            "reason": "Không nhận được nhịp tim từ biểu tượng Tray UI; dịch vụ tự dừng (F5).",
+                            "rule_author": "Hệ thống (F5)",
+                        }
+                    )
+                    self.request_stop(str(wd["stop_reason"]))
+                    break
+
                 try:
                     self.run_single_enforce_cycle()
                 except Exception as exc:
@@ -380,6 +445,11 @@ class OGKAgentRuntime:
         self._bg_thread = None
         self._running = False
 
+        if self.ipc_server is not None:
+            try:
+                self.ipc_server.stop()
+            except Exception:
+                pass
         if self.sync_client is not None:
             try:
                 self.sync_client.stop_ws_listener(timeout=timeout)
@@ -404,6 +474,8 @@ class OGKAgentRuntime:
             "paired": self.store.load_credentials() is not None,
             "dns_running": self.dns_proxy is not None,
             "dns_port": self.dns_proxy.bound_port if self.dns_proxy is not None else None,
+            "ipc_running": self.ipc_server is not None,
+            "ipc_port": self.ipc_server.bound_port if self.ipc_server is not None else None,
             "offline_expiry": self.offline_monitor.evaluate().to_dict(),
             "time": self.time_enforcer.get_status(),
             "unsynced_events": self.store.count_unsynced_events(),

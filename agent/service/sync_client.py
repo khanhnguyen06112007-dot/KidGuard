@@ -1102,3 +1102,56 @@ class SyncClient:
             thread.join(timeout=timeout)
         self._ws_thread = None
         self._ws_connected.clear()
+
+    # --- [N6.2] Proxy yêu cầu / báo cáo / audit thiết bị phục vụ kênh IPC cho Tray UI ---
+
+    def submit_child_request(
+        self,
+        request_type: str,
+        *,
+        subject: str | None = None,
+        requested_minutes: int | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Gửi yêu cầu 'Xin thêm giờ' hoặc 'Báo chặn nhầm' (NT3) lên POST /requests."""
+        payload: dict[str, Any] = {
+            "request_type": str(request_type).strip(),
+            "reason": str(reason or "").strip(),
+        }
+        if subject is not None and str(subject).strip():
+            payload["subject"] = str(subject).strip()
+        if requested_minutes is not None:
+            payload["requested_minutes"] = int(requested_minutes)
+        resp = self._authed_request("POST", "/requests", json=payload)
+        resp.raise_for_status()
+        return dict(resp.json())
+
+    def fetch_child_requests(self, page: int = 1, page_size: int = 20) -> dict[str, Any]:
+        """Đọc danh sách yêu cầu và phản hồi của phụ huynh từ GET /requests/device."""
+        resp = self._authed_request(
+            "GET",
+            "/requests/device",
+            params={"page": max(1, int(page)), "page_size": max(1, min(100, int(page_size)))},
+        )
+        resp.raise_for_status()
+        return dict(resp.json())
+
+    def fetch_device_report(self, days: int = 7) -> dict[str, Any]:
+        """Lấy báo cáo minh bạch 'Hôm nay em đã dùng gì' từ GET /reports/device (NT5)."""
+        resp = self._authed_request(
+            "GET",
+            "/reports/device",
+            params={"days": max(1, min(90, int(days)))},
+        )
+        resp.raise_for_status()
+        return dict(resp.json())
+
+    def fetch_device_audit(self, page: int = 1, page_size: int = 20) -> dict[str, Any]:
+        """Lấy nhật ký thay đổi luật từ GET /audit/device (NT5)."""
+        resp = self._authed_request(
+            "GET",
+            "/audit/device",
+            params={"page": max(1, int(page)), "page_size": max(1, min(100, int(page_size)))},
+        )
+        resp.raise_for_status()
+        return dict(resp.json())
