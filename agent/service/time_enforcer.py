@@ -550,6 +550,35 @@ class TimeEnforcer:
         slot = dt.hour * 2 + (1 if dt.minute >= 30 else 0)
         return int(row[slot]) == 1
 
+    def today_allowed_windows(self, local_dt: datetime | None = None) -> list[str]:
+        """Chuyển hàng lịch 48 ô (mỗi ô 30 phút) của hôm nay thành danh sách khung giờ dễ đọc."""
+        dt = local_dt or self._local_now_fn()
+        matrix = self._policy_rules.get("weekly_schedule")
+        if not isinstance(matrix, list) or len(matrix) != 7:
+            return ["00:00 - 24:00"]
+        row = matrix[dt.weekday()]
+        if not isinstance(row, list) or len(row) != 48:
+            return ["00:00 - 24:00"]
+
+        windows: list[str] = []
+        start_slot: int | None = None
+
+        def _fmt_slot(slot_idx: int) -> str:
+            total_min = slot_idx * 30
+            hh, mm = divmod(total_min, 60)
+            return f"{hh:02d}:{mm:02d}"
+
+        for idx, val in enumerate(row):
+            allowed = int(val) == 1
+            if allowed and start_slot is None:
+                start_slot = idx
+            elif not allowed and start_slot is not None:
+                windows.append(f"{_fmt_slot(start_slot)} - {_fmt_slot(idx)}")
+                start_slot = None
+        if start_slot is not None:
+            windows.append(f"{_fmt_slot(start_slot)} - 24:00")
+        return windows
+
     def _engage_lock(self, source: str, reason: str, event_subject: str) -> None:
         already_same = self._locked and self._lock_source == source
         self._locked = True
@@ -793,6 +822,7 @@ class TimeEnforcer:
                 "limit_sec": total_limit,
                 "remaining_sec": round(remaining, 2),
                 "within_schedule": self.is_within_schedule(dt),
+                "today_allowed_windows": self.today_allowed_windows(dt),
                 "locked": self._locked,
                 "lock_source": self._lock_source,
                 "lock_reason": self._lock_reason,

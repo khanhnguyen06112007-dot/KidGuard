@@ -317,11 +317,11 @@ KidGuard/
 **Vai trò:** `OGK-Agent — Tray UI`, Dashboard Phụ huynh Web Responsive, `PRIVACY.md`, cập nhật mục Cách dùng trong `README.md` & Kiểm thử E2E.
 
 #### D1 — `OGK-Agent — Tray UI` (Chạy trong phiên người dùng, giao tiếp IPC)
-- [ ] **[D1.1]** Biểu tượng khay hệ thống **luôn hiển thị** khi agent đang chạy và phát thông báo rõ ràng khi agent khởi động (**NT1**). Duy trì gửi heartbeat định kỳ về Service qua IPC để đáp ứng cơ chế chống chế độ ẩn (F5). Thêm cửa sổ ghép đôi thiết bị bằng **mã 8 ký tự**.
-- [ ] **[D1.2]** Hiển thị đồng hồ thời gian sử dụng còn lại, khung giờ cho phép trong ngày, thông báo cảnh báo các mốc **10, 5, 1 phút** và hộp thoại đếm ngược **ân hạn 60 giây** để trẻ lưu bài (F1).
-- [ ] **[D1.3]** Triển khai nút **`'Xin thêm giờ'`** và nút **`'Con nghĩ trang này bị chặn nhầm'`** gửi yêu cầu qua IPC → Service → Server; nhận và hiển thị thông báo phản hồi khi phụ huynh duyệt hoặc từ chối (**NT3**).
-- [ ] **[D1.4]** Cửa sổ bật lên **giải thích minh bạch** mỗi khi ứng dụng hoặc trang web bị chặn: hiển thị rõ tên ứng dụng/tên miền, lý do bị chặn và **ai là người đặt ra luật đó** (**NT4**).
-- [ ] **[D1.5]** Màn hình **`'Hôm nay em đã dùng gì'`** (**F3, NT5**): hiển thị cùng bộ dữ liệu báo cáo mà phụ huynh xem bằng ngôn ngữ thân thiện trẻ em kèm hình ảnh/biểu đồ minh họa, đồng thời có tab cho phép trẻ xem **Nhật ký thay đổi luật của phụ huynh (Audit log)**.
+- [x] **[D1.1]** Biểu tượng khay hệ thống **luôn hiển thị** khi agent đang chạy và phát thông báo rõ ràng khi agent khởi động (**NT1**). Duy trì gửi heartbeat định kỳ về Service qua IPC để đáp ứng cơ chế chống chế độ ẩn (F5). Thêm cửa sổ ghép đôi thiết bị bằng **mã 8 ký tự**.
+- [x] **[D1.2]** Hiển thị đồng hồ thời gian sử dụng còn lại, khung giờ cho phép trong ngày, thông báo cảnh báo các mốc **10, 5, 1 phút** và hộp thoại đếm ngược **ân hạn 60 giây** để trẻ lưu bài (F1).
+- [x] **[D1.3]** Triển khai nút **`'Xin thêm giờ'`** và nút **`'Con nghĩ trang này bị chặn nhầm'`** gửi yêu cầu qua IPC → Service → Server; nhận và hiển thị thông báo phản hồi khi phụ huynh duyệt hoặc từ chối (**NT3**).
+- [x] **[D1.4]** Cửa sổ bật lên **giải thích minh bạch** mỗi khi ứng dụng hoặc trang web bị chặn: hiển thị rõ tên ứng dụng/tên miền, lý do bị chặn và **ai là người đặt ra luật đó** (**NT4**).
+- [x] **[D1.5]** Màn hình **`'Hôm nay em đã dùng gì'`** (**F3, NT5**): hiển thị cùng bộ dữ liệu báo cáo mà phụ huynh xem bằng ngôn ngữ thân thiện trẻ em kèm hình ảnh/biểu đồ minh họa, đồng thời có tab cho phép trẻ xem **Nhật ký thay đổi luật của phụ huynh (Audit log)**.
 
 #### D2 — Dashboard Phụ huynh (Web Responsive — Jinja2 + HTMX hoặc HTML/JS nhẹ)
 - [ ] **[D2.1]** Giao diện đăng ký/đăng nhập (gắn token **CSRF**, hiển thị cảnh báo khóa 15 phút sau 5 lần nhập sai), hoạt động mượt trên cả trình duyệt **máy tính và điện thoại (responsive)**. Quản lý danh sách nhiều trẻ và nhiều thiết bị (`1 phụ huynh : n trẻ : m thiết bị`), tạo **mã ghép 8 ký tự (đếm ngược hạn 10 phút)** và nút thu hồi thiết bị.
