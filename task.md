@@ -330,8 +330,8 @@ KidGuard/
 - [x] **[D2.4]** Trang **Báo cáo & Kiểm toán**: biểu đồ thời lượng sử dụng theo ngày và theo tuần, **top 10 ứng dụng**, **top 10 tên miền**, tổng số lần bị chặn, bảng **Nhật ký kiểm toán (Audit log)** (ai, lúc nào, IP, giá trị cũ/mới), và nút **`'Xóa toàn bộ dữ liệu của con tôi'`** có xác nhận 2 bước (kích hoạt xóa đồng thời trên server và bộ đệm agent).
 
 #### D3 — Tài liệu Quyền riêng tư (`PRIVACY.md`) & Cập nhật `README.md`
-- [ ] **[D3.1]** Tạo tệp `PRIVACY.md` dạng **bảng bắt buộc (F3)**: `Trường dữ liệu | Mục đích | Thời hạn lưu | Ai xem được` (mọi trường không giải thích được mục đích phải loại khỏi lược đồ); bổ sung tuyên bố phạm vi sử dụng hợp pháp, cơ chế đồng ý theo Nghị định 13/2023 và giải thích lựa chọn chính sách hết hạn (`fail-open`/`fail-closed`).
-- [ ] **[D3.2]** **Cập nhật hoàn chỉnh mục "Hướng dẫn cài đặt & Sử dụng" trong `README.md`** bằng các câu lệnh thực tế đã kiểm chứng từ đầu đến cuối (yêu cầu môi trường, cài `requirements.txt`, sinh TLS cert & cấu hình `.env`, chạy Server, cài Windows Service & cấu hình ACL/DNS `127.0.0.1`, khởi chạy Tray UI, ghép đôi thiết bị, chạy bộ test).
+- [x] **[D3.1]** Tạo tệp `PRIVACY.md` dạng **bảng bắt buộc (F3)**: `Trường dữ liệu | Mục đích | Thời hạn lưu | Ai xem được` (mọi trường không giải thích được mục đích phải loại khỏi lược đồ); bổ sung tuyên bố phạm vi sử dụng hợp pháp, cơ chế đồng ý theo Nghị định 13/2023 và giải thích lựa chọn chính sách hết hạn (`fail-open`/`fail-closed`).
+- [x] **[D3.2]** **Cập nhật hoàn chỉnh mục "Hướng dẫn cài đặt & Sử dụng" trong `README.md`** bằng các câu lệnh thực tế đã kiểm chứng từ đầu đến cuối (yêu cầu môi trường, cài `requirements.txt`, sinh TLS cert & cấu hình `.env`, chạy Server, cài Windows Service & cấu hình ACL/DNS `127.0.0.1`, khởi chạy Tray UI, ghép đôi thiết bị, chạy bộ test).
 
 #### D4 — Kiểm thử tích hợp End-to-End (E2E) & Chốt sản phẩm ngày 27/12
 - [ ] **[D4.1]** Chạy kiểm thử toàn trình trên Windows 10/11 đối chiếu từng tiêu chí nghiệm thu **F1–F5 & NT1–NT6**; xử lý toàn bộ lỗi tích hợp phát sinh (ghi rõ từng bug đã fix trong commit message).
