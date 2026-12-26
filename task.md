@@ -295,7 +295,7 @@ KidGuard/
 - [x] **[N3.1]** Thực thi hạn mức sử dụng theo ngày (cấu hình riêng ngày thường & cuối tuần) và ma trận **lịch tuần 7×48** (độ phân giải 30 phút; ngoài khung giờ cho phép khóa phiên trong vòng **≤ 5 giây**).
 - [x] **[N3.2]** Đếm thời gian sử dụng thực qua Win32 API (`GetLastInputInfo` + kiểm tra trạng thái khóa màn hình/session lock): **không tính giờ khi máy khóa hoặc không có thao tác quá 5 phút** (độ chính xác sai số ≤ ±30 giây/giờ).
 - [x] **[N3.3]** Phát sự kiện cảnh báo trước **10, 5 và 1 phút**; triển khai **khoảng ân hạn 60 giây** để trẻ kịp lưu bài trước khi khóa phiên. Đảm bảo việc khóa máy **không bao giờ chặn cuộc gọi/chức năng khẩn cấp của hệ điều hành** (NT6).
-- [ ] **[N3.4]** **Chống chỉnh đồng hồ hệ thống:** đo thời gian bằng đồng hồ đơn điệu `time.monotonic()` kết hợp đối chiếu giờ server khi heartbeat; thử nghiệm **lùi đồng hồ 3 giờ**, quota không được tăng và sự kiện bất thường phải được ghi nhận. *(Nên có: hỗ trợ bộ đếm ngân sách độc lập theo nhóm ứng dụng, ví dụ học tập không giới hạn / trò chơi 45 phút.)*
+- [x] **[N3.4]** **Chống chỉnh đồng hồ hệ thống:** đo thời gian bằng đồng hồ đơn điệu `time.monotonic()` kết hợp đối chiếu giờ server khi heartbeat; thử nghiệm **lùi đồng hồ 3 giờ**, quota không được tăng và sự kiện bất thường phải được ghi nhận. *(Nên có: hỗ trợ bộ đếm ngân sách độc lập theo nhóm ứng dụng, ví dụ học tập không giới hạn / trò chơi 45 phút.)*
 
 #### N4 — F2: Kiểm soát Ứng dụng (`App Controller`)
 - [ ] **[N4.1]** Giám sát tiến trình đang chạy bằng `psutil`, đối chiếu đồng thời **tên tiến trình + mã băm SHA-256** của tệp thực thi (đảm bảo đổi tên `notepad.exe` thành `game.exe` vẫn bị nhận diện chính xác).

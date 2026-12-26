@@ -1,10 +1,10 @@
-"""[N3.1–N3.3] F1: Bộ đếm hạn mức ngày, lịch 7x48, idle 5p, cảnh báo 10/5/1p & ân hạn 60s.
+"""[N3.1–N3.4] F1: Bộ đếm hạn mức, lịch 7x48, idle 5p, cảnh báo/ân hạn & chống chỉnh giờ.
 
 - [N3.1] Hạn mức riêng ngày thường/cuối tuần, ma trận lịch 7x48, khóa Session 0.
 - [N3.2] Thời gian thực qua Win32 `GetLastInputInfo` + kiểm tra session lock + loại trừ idle >= 5p.
-- [N3.3] Cảnh báo trước 10/5/1 phút (không phát giả 10p/5p khi hạn mức <= mốc),
-  khoảng ân hạn 60 giây để trẻ lưu bài (giữ `_used_sec <= total_limit` để `add_15m`
-  cho trọn 900s), và bảo toàn chức năng khẩn cấp hệ điều hành (NT6).
+- [N3.3] Cảnh báo 10/5/1 phút, khoảng ân hạn 60 giây, bảo toàn chức năng khẩn cấp NT6.
+- [N3.4] Chống chỉnh đồng hồ hệ thống (lùi 3 giờ) bằng `time.monotonic()` + neo giờ server
+  + phát hiện nhảy đồng hồ cục bộ, và bộ đếm ngân sách độc lập theo nhóm ứng dụng.
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ import logging
 import sys
 import threading
 import time
-from collections.abc import Callable
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from agent.service.local_store import LocalStore
@@ -225,7 +225,180 @@ class TimeEnforcer:
         self._last_idle_sec: float = 0.0
         self._last_session_locked: bool = False
 
+        # [N3.4] Chống chỉnh đồng hồ hệ thống bằng đồng hồ đơn điệu + neo giờ server
+        self._server_time_anchor_utc: datetime | None = None
+        self._server_anchor_mono: float | None = None
+        self._last_wall_utc: datetime = self._local_now_fn().astimezone(timezone.utc)
+        self._clock_tampering_detected: bool = False
+        self._last_clock_skew_sec: float = 0.0
+        self._last_tamper_log_mono: float = -9999.0
+
         self._load_state_for_date(self._date_key)
+
+    def sync_server_time(
+        self,
+        server_time_utc: datetime,
+        clock_skew_sec: int | None = None,
+    ) -> None:
+        """Neo mốc thời gian chuẩn từ OGK-Server để miễn nhiễm khi trẻ lùi giờ Windows."""
+        with self._lock:
+            srv = (
+                server_time_utc.replace(tzinfo=timezone.utc)
+                if server_time_utc.tzinfo is None
+                else server_time_utc.astimezone(timezone.utc)
+            )
+            now_mono = float(self._monotonic_fn())
+            self._server_time_anchor_utc = srv
+            self._server_anchor_mono = now_mono
+            if clock_skew_sec is not None:
+                self._last_clock_skew_sec = float(clock_skew_sec)
+                if abs(float(clock_skew_sec)) > 120.0:
+                    self._record_clock_tampering(
+                        now_mono,
+                        float(clock_skew_sec),
+                        f"Đồng hồ máy lệch {abs(int(clock_skew_sec))}s so với OGK-Server.",
+                    )
+
+    def get_trusted_utc_now(self) -> datetime:
+        """Trả về giờ UTC đáng tin cậy (dùng neo giờ server + monotonic nếu đã sync)."""
+        with self._lock:
+            if (
+                self._server_time_anchor_utc is not None
+                and self._server_anchor_mono is not None
+            ):
+                elapsed = max(0.0, float(self._monotonic_fn()) - self._server_anchor_mono)
+                return self._server_time_anchor_utc + timedelta(seconds=elapsed)
+            return self._local_now_fn().astimezone(timezone.utc)
+
+    def get_trusted_local_now(self) -> datetime:
+        """Trả về giờ local đáng tin cậy dựa theo múi giờ hiện tại."""
+        tz = self._local_now_fn().tzinfo
+        return self.get_trusted_utc_now().astimezone(tz)
+
+    def _record_clock_tampering(self, now_mono: float, skew_sec: float, reason: str) -> None:
+        self._clock_tampering_detected = True
+        self._last_clock_skew_sec = skew_sec
+        if (now_mono - self._last_tamper_log_mono) >= 60.0:
+            self._last_tamper_log_mono = now_mono
+            self._emit_event(
+                "quota_warning",
+                "clock_tampering_detected",
+                min(86400, int(abs(skew_sec))),
+            )
+            self._notify(
+                {
+                    "type": "clock_tampering",
+                    "subject": "clock_tampering_detected",
+                    "skew_sec": round(skew_sec, 1),
+                    "reason": reason,
+                    "rule_author": self._rule_author(),
+                    "ts": _utc_now().isoformat(),
+                }
+            )
+
+    def _check_clock_tampering(self, now_mono: float, delta_mono: float, wall_local: datetime) -> None:
+        wall_utc = wall_local.astimezone(timezone.utc)
+        wall_delta = (wall_utc - self._last_wall_utc).total_seconds()
+        self._last_wall_utc = wall_utc
+
+        # Phát hiện nhảy đồng hồ cục bộ ngay cả khi chưa từng sync server
+        jump_sec = wall_delta - delta_mono
+        if abs(jump_sec) > 120.0:
+            self._record_clock_tampering(
+                now_mono,
+                jump_sec,
+                f"Phát hiện chỉnh đồng hồ hệ thống đột ngột ({int(jump_sec)}s).",
+            )
+            return
+
+        if (
+            self._server_time_anchor_utc is not None
+            and self._server_anchor_mono is not None
+        ):
+            trusted_utc = self._server_time_anchor_utc + timedelta(
+                seconds=max(0.0, now_mono - self._server_anchor_mono)
+            )
+            srv_skew = (wall_utc - trusted_utc).total_seconds()
+            if abs(srv_skew) > 120.0:
+                self._record_clock_tampering(
+                    now_mono,
+                    srv_skew,
+                    f"Đồng hồ hệ thống lệch {abs(int(srv_skew))}s so với giờ máy chủ.",
+                )
+
+    # --- [N3.4] Ngân sách độc lập theo nhóm ứng dụng ---
+
+    def _app_group_budgets(self) -> list[dict[str, Any]]:
+        app_rules = self._policy_rules.get("app_rules") or {}
+        budgets = app_rules.get("app_group_budgets") or []
+        return budgets if isinstance(budgets, list) else []
+
+    def record_app_group_usage(
+        self,
+        active_process_names: Iterable[str],
+        delta_sec: float,
+    ) -> dict[str, float]:
+        """Cộng thời gian sử dụng độc lập cho từng nhóm ứng dụng đang chạy."""
+        if delta_sec <= 0.0:
+            return dict(self._app_group_used)
+        active_lower = {str(n).strip().lower() for n in active_process_names if str(n).strip()}
+        if not active_lower:
+            return dict(self._app_group_used)
+
+        with self._lock:
+            changed = False
+            for budget in self._app_group_budgets():
+                group_name = str(budget.get("group") or "").strip().lower()
+                apps = {
+                    str(a).strip().lower() for a in (budget.get("apps") or []) if str(a).strip()
+                }
+                if not group_name or not apps:
+                    continue
+                if active_lower.intersection(apps):
+                    self._app_group_used[group_name] = (
+                        self._app_group_used.get(group_name, 0.0) + float(delta_sec)
+                    )
+                    changed = True
+            if changed:
+                self._persist_state(force=False)
+            return dict(self._app_group_used)
+
+    def get_app_group_status(self) -> dict[str, dict[str, Any]]:
+        """Trả trạng thái đã dùng / hạn mức từng nhóm ứng dụng (None = không giới hạn)."""
+        with self._lock:
+            out: dict[str, dict[str, Any]] = {}
+            for budget in self._app_group_budgets():
+                group_name = str(budget.get("group") or "").strip().lower()
+                if not group_name:
+                    continue
+                raw_limit = budget.get("daily_limit_minutes")
+                limit_sec = (
+                    float(max(1, int(raw_limit)) * 60) if raw_limit is not None else None
+                )
+                used_sec = float(self._app_group_used.get(group_name, 0.0))
+                exceeded = limit_sec is not None and used_sec >= limit_sec
+                out[group_name] = {
+                    "group": group_name,
+                    "used_sec": round(used_sec, 2),
+                    "limit_sec": limit_sec,
+                    "remaining_sec": (
+                        round(max(0.0, limit_sec - used_sec), 2)
+                        if limit_sec is not None
+                        else None
+                    ),
+                    "unlimited": limit_sec is None,
+                    "exceeded": exceeded,
+                    "apps": [str(a).strip().lower() for a in (budget.get("apps") or [])],
+                }
+            return out
+
+    def get_exceeded_app_groups(self) -> dict[str, dict[str, Any]]:
+        """Trả danh sách các nhóm ứng dụng đã vượt ngân sách trong ngày."""
+        return {
+            name: info
+            for name, info in self.get_app_group_status().items()
+            if info["exceeded"]
+        }
 
     def _idle_threshold_sec(self) -> float:
         return float(max(30, int(self._policy_rules.get("idle_threshold_sec", IDLE_THRESHOLD_SEC))))
@@ -475,7 +648,14 @@ class TimeEnforcer:
             delta_sec = max(0.0, now_mono - self._last_tick_mono)
             self._last_tick_mono = now_mono
 
-            local_dt = self._local_now_fn()
+            wall_local = self._local_now_fn()
+            self._check_clock_tampering(now_mono, delta_sec, wall_local)
+            # Dùng giờ tin cậy (neo giờ server + monotonic) để chống lùi đồng hồ đổi ngày/lịch
+            local_dt = (
+                self.get_trusted_local_now()
+                if self._server_time_anchor_utc is not None
+                else wall_local
+            )
             self._roll_date_if_needed(local_dt)
 
             if self._offline_expired:
@@ -624,6 +804,9 @@ class TimeEnforcer:
                 "is_idle": is_idle,
                 "session_locked": self._last_session_locked,
                 "activity_state": activity_state,
+                "clock_tampering_detected": self._clock_tampering_detected,
+                "clock_skew_sec": round(self._last_clock_skew_sec, 1),
+                "app_groups": self.get_app_group_status(),
                 "rule_author": self._rule_author(),
                 "nt6_os_emergency_preserved": True,
             }
