@@ -1,261 +1,228 @@
 {% extends "base.html" %}
 {% block body %}
-<main class="container">
-  {% if not is_parent_or_admin %}
-  <div class="alert alert-info">
-    <strong>Chế độ minh bạch cho trẻ (NT5 — chỉ xem):</strong> Em có thể xem báo cáo <em>"Hôm nay em đã dùng gì"</em>, quy tắc hiện tại và toàn bộ nhật ký thay đổi luật của phụ huynh.
+<header class="control-topbar">
+  <div class="pill-row">
+    {% for c in children %}
+    <a href="/dashboard?child_id={{ c.id }}" class="pill {% if selected_child and c.id == selected_child.id %}active{% endif %}">
+      {{ c.name }}
+    </a>
+    {% else %}
+    <span class="muted">Chưa có hồ sơ trẻ</span>
+    {% endfor %}
+  </div>
+  {% if is_parent_or_admin %}
+  <div class="topbar-actions">
+    <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-child">+ Thêm trẻ</button>
+    {% if selected_child and not selected_child.child_user_id %}
+    <button type="button" class="btn btn-sm" id="btn-open-child-account">+ Tài khoản trẻ</button>
+    {% endif %}
   </div>
   {% endif %}
+</header>
 
-  <!-- Thanh chọn trẻ & Thêm trẻ (1 phụ huynh : n trẻ) -->
-  <section class="child-bar">
-    <div class="child-pills">
-      <span class="muted" style="font-weight: 700;">Hồ sơ trẻ:</span>
-      {% for c in children %}
-      <a href="/dashboard?child_id={{ c.id }}" class="child-pill {% if selected_child and c.id == selected_child.id %}active{% endif %}">
-        {{ c.name }} ({{ c.age_group }} tuổi)
-      </a>
-      {% else %}
-      <span class="muted">Chưa có hồ sơ trẻ nào. Hãy tạo hồ sơ đầu tiên!</span>
-      {% endfor %}
-    </div>
-    {% if is_parent_or_admin %}
-    <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-      <button type="button" class="btn btn-primary btn-sm" id="btn-open-add-child">+ Thêm hồ sơ trẻ</button>
-      {% if selected_child and not selected_child.child_user_id %}
-      <button type="button" class="btn btn-outline btn-sm" id="btn-open-child-account">+ Tạo tài khoản child-view (NT5)</button>
-      {% endif %}
-    </div>
-    {% endif %}
-  </section>
+{% if selected_child %}
+<!-- Hàng KPI nổi -->
+<section class="grid-4">
+  <div class="stat-card">
+    <span class="stat-label">Hồ sơ</span>
+    <span class="stat-value">{{ selected_child.name }}</span>
+    <span class="muted">{{ selected_child.age_group }} tuổi</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Thiết bị</span>
+    <span class="stat-value">{{ active_devices | length }} / {{ devices | length }}</span>
+    <span class="muted">Đang hoạt động</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Hạn mức</span>
+    <span class="stat-value">{% if policy_rules %}{{ policy_rules.weekday_quota_minutes }}p{% else %}—{% endif %}</span>
+    <span class="muted">Cuối tuần {% if policy_rules %}{{ policy_rules.weekend_quota_minutes }}p{% endif %} · v{{ active_policy.version if active_policy else 1 }}</span>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Yêu cầu chờ</span>
+    <span class="stat-value" style="color: {% if pending_requests | length > 0 %}var(--warning){% else %}var(--success){% endif %};">{{ pending_requests | length }}</span>
+    <span class="muted">Từ {{ selected_child.name }}</span>
+  </div>
+</section>
 
-  {% if selected_child %}
-  <!-- Thẻ tóm tắt nhanh -->
-  <section class="grid-4" style="margin-bottom: 1.15rem;">
-    <div class="stat-card">
-      <div class="stat-label">Đang quản lý</div>
-      <div class="stat-value">{{ selected_child.name }}</div>
-      <div class="muted">Nhóm tuổi {{ selected_child.age_group }}</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Thiết bị đang hoạt động</div>
-      <div class="stat-value">{{ active_devices | length }} / {{ devices | length }}</div>
-      <div class="muted">Hỗ trợ nhiều thiết bị Windows</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Chính sách hiện hành</div>
-      <div class="stat-value">v{{ active_policy.version if active_policy else 1 }}</div>
-      <div class="muted">
-        {% if policy_rules %}{{ policy_rules.weekday_quota_minutes }}p ngày thường · {{ policy_rules.weekend_quota_minutes }}p cuối tuần{% endif %}
+<section class="grid-2">
+  <!-- Cột trái: Thiết bị & Control Pad + Mã ghép 8 ký tự -->
+  <div style="display: flex; flex-direction: column; gap: 1rem;">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Thiết bị &amp; Điều khiển</h2>
+        <a href="/dashboard/children/{{ selected_child.id }}/policy" class="btn btn-sm">Chính sách →</a>
       </div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-label">Yêu cầu chờ duyệt (NT3)</div>
-      <div class="stat-value" style="color: {% if pending_requests | length > 0 %}var(--warning){% else %}var(--success){% endif %};">{{ pending_requests | length }}</div>
-      <div class="muted">Xin thêm giờ &amp; Báo chặn nhầm</div>
-    </div>
-  </section>
 
-  <div class="grid-2">
-    <!-- Cột trái: Thiết bị + Lệnh khẩn (< 5s) + Mã ghép 8 ký tự -->
-    <div>
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">💻 Thiết bị &amp; Lệnh khẩn thời gian thực (&lt; 5 giây)</h2>
-          {% if is_parent_or_admin %}
-          <a href="/dashboard/children/{{ selected_child.id }}/policy" class="btn btn-outline btn-sm">Cấu hình chính sách</a>
-          {% endif %}
-        </div>
-
-        {% if devices %}
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Thiết bị</th>
-                <th>Trạng thái</th>
-                <th>Thao tác khẩn</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for dev in devices %}
-              <tr>
-                <td>
-                  <strong>{{ dev.name }}</strong><br />
-                  <span class="muted">ID: <code>{{ dev.id[:8] }}...</code> · Policy v{{ dev.policy_version }}</span><br />
-                  <span class="muted">Heartbeat: {{ dev.last_heartbeat.strftime('%d/%m %H:%M:%S') if dev.last_heartbeat else 'Chưa có' }}</span>
-                </td>
-                <td>
-                  {% if dev.revoked %}
-                  <span class="badge badge-danger">Đã thu hồi</span>
-                  {% else %}
-                  <span class="badge badge-success">Đang hoạt động</span>
-                  {% endif %}
-                </td>
-                <td>
-                  {% if is_parent_or_admin and not dev.revoked %}
-                  <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
-                    <button type="button" class="btn btn-danger btn-sm js-cmd" data-device="{{ dev.id }}" data-cmd="lock_now">Khóa ngay</button>
-                    <button type="button" class="btn btn-success btn-sm js-cmd" data-device="{{ dev.id }}" data-cmd="unlock">Mở khóa</button>
-                    <button type="button" class="btn btn-primary btn-sm js-cmd" data-device="{{ dev.id }}" data-cmd="add_15m">+15 phút</button>
-                    <button type="button" class="btn btn-outline btn-sm js-revoke" data-device="{{ dev.id }}">Thu hồi</button>
-                  </div>
-                  {% else %}
-                  <span class="muted">—</span>
-                  {% endif %}
-                </td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-        {% else %}
-        <p class="muted">Chưa có thiết bị nào ghép đôi với hồ sơ <strong>{{ selected_child.name }}</strong>. Hãy tạo mã ghép 8 ký tự bên dưới.</p>
-        {% endif %}
-      </section>
-
-      {% if is_parent_or_admin %}
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">🔗 Ghép đôi thiết bị mới (Mã 8 ký tự · hạn 10 phút)</h2>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-gen-code" data-child="{{ selected_child.id }}">Tạo mã ghép 8 ký tự</button>
-        </div>
-        <p class="muted" style="margin: 0;">
-          Việc tạo và nhập mã ghép 8 ký tự trên máy trẻ là điểm ghi nhận sự đồng ý của phụ huynh theo tinh thần Nghị định 13/2023/NĐ-CP.
-        </p>
-        <div id="enroll-box" class="enroll-code-box" style="display: none;">
-          <div class="muted">Nhập mã này vào hộp thoại <strong>Ghép đôi thiết bị</strong> trên Tray UI của trẻ:</div>
-          <div id="enroll-code-text" class="enroll-code-value">--------</div>
-          <div id="enroll-countdown" class="badge badge-warning" style="margin: 0.45rem 0;">Còn 10:00</div>
-          <div>
-            <button type="button" class="btn btn-outline btn-sm" id="btn-copy-code">Sao chép mã</button>
-          </div>
-        </div>
-      </section>
-      {% endif %}
-    </div>
-
-    <!-- Cột phải: Yêu cầu từ trẻ (NT3) -->
-    <div>
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">💬 Yêu cầu từ {{ selected_child.name }} (NT3)</h2>
-          <a href="/dashboard/children/{{ selected_child.id }}/reports" class="btn btn-outline btn-sm">Xem báo cáo &amp; Audit</a>
-        </div>
-
-        {% if recent_requests %}
-          {% for rq in recent_requests %}
-          <div style="border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem; margin-bottom: 0.75rem; background: var(--surface-alt);">
-            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-              <strong>
-                {% if rq.request_type == 'extra_time' %}
-                🙋 Xin thêm {{ rq.requested_minutes or 15 }} phút
-                {% else %}
-                📢 Báo chặn nhầm: <code>{{ rq.subject }}</code>
-                {% endif %}
-              </strong>
-              {% if rq.status == 'pending' %}
-              <span class="badge badge-warning">Đang chờ duyệt</span>
-              {% elif rq.status == 'approved' %}
-              <span class="badge badge-success">Đã duyệt</span>
-              {% else %}
-              <span class="badge badge-danger">Đã từ chối</span>
+      {% if devices %}
+        {% for dev in devices %}
+        <div class="subcard">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+            <div>
+              <strong>{{ dev.name }}</strong>
+              <div class="muted">v{{ dev.policy_version }} · {{ dev.last_heartbeat.strftime('%H:%M:%S') if dev.last_heartbeat else 'Chưa đồng bộ' }}</div>
+            </div>
+            {% if dev.revoked %}
+            <span class="badge badge-danger">Đã thu hồi</span>
+            {% else %}
+            <div style="display: flex; align-items: center; gap: 0.4rem;">
+              <span class="badge badge-success">Hoạt động</span>
+              {% if is_parent_or_admin %}
+              <button type="button" class="btn btn-sm js-revoke" data-device="{{ dev.id }}" title="Thu hồi">✕</button>
               {% endif %}
             </div>
-            <p style="margin: 0.4rem 0; font-size: 0.92rem;">{{ rq.reason or 'Không ghi thêm lý do.' }}</p>
-            <div class="muted" style="font-size: 0.8rem;">Gửi lúc: {{ rq.created_at.strftime('%d/%m/%Y %H:%M') }}</div>
-
-            {% if rq.status == 'pending' and is_parent_or_admin %}
-            <div class="js-review-box" data-req-id="{{ rq.id }}" data-req-type="{{ rq.request_type }}" style="margin-top: 0.65rem; border-top: 1px dashed var(--border); padding-top: 0.6rem;">
-              <input type="text" class="form-control js-parent-note" placeholder="Ghi chú phản hồi gửi tới trẻ (ví dụ: Bố cộng 15p để con làm xong bài nhé)" style="margin-bottom: 0.5rem;" />
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
-                {% if rq.request_type == 'extra_time' %}
-                <label class="muted" style="font-size: 0.85rem;">
-                  Cộng phút:
-                  <input type="number" class="js-grant-minutes" min="5" max="120" value="{{ rq.requested_minutes or 15 }}" style="width: 68px; padding: 0.25rem; border: 1px solid #c5d3e0; border-radius: 6px;" />
-                </label>
-                {% else %}
-                <label class="muted" style="font-size: 0.85rem; display: flex; align-items: center; gap: 0.35rem;">
-                  <input type="checkbox" class="js-auto-allow" checked />
-                  Tự động thêm vào danh sách cho phép
-                </label>
-                {% endif %}
-                <div style="display: flex; gap: 0.45rem;">
-                  <button type="button" class="btn btn-success btn-sm js-review-btn" data-decision="approved">Duyệt</button>
-                  <button type="button" class="btn btn-danger btn-sm js-review-btn" data-decision="rejected">Từ chối</button>
-                </div>
-              </div>
-            </div>
-            {% elif rq.parent_note %}
-            <div class="muted" style="margin-top: 0.4rem;"><strong>Phản hồi phụ huynh:</strong> {{ rq.parent_note }}</div>
             {% endif %}
           </div>
-          {% endfor %}
-        {% else %}
-        <p class="muted">Chưa có yêu cầu nào từ trẻ. Khi trẻ bấm <em>"Xin thêm giờ"</em> hoặc <em>"Con nghĩ trang này bị chặn nhầm"</em> trên Tray UI, yêu cầu sẽ xuất hiện tại đây.</p>
-        {% endif %}
-      </section>
+
+          {% if is_parent_or_admin and not dev.revoked %}
+          <div class="control-pad">
+            <button type="button" class="tile-btn danger js-cmd" data-device="{{ dev.id }}" data-cmd="lock_now">
+              <span>🔒</span><span>Khóa ngay</span>
+            </button>
+            <button type="button" class="tile-btn success js-cmd" data-device="{{ dev.id }}" data-cmd="unlock">
+              <span>🔓</span><span>Mở khóa</span>
+            </button>
+            <button type="button" class="tile-btn accent js-cmd" data-device="{{ dev.id }}" data-cmd="add_15m">
+              <span>⏱️</span><span>+15 phút</span>
+            </button>
+          </div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      {% else %}
+      <p class="muted" style="margin: 0;">Chưa có thiết bị nào.</p>
+      {% endif %}
     </div>
-  </div>
-  {% else %}
-  <section class="card" style="text-align: center; padding: 2.2rem 1rem;">
-    <h2>Chào mừng đến với KidGuard!</h2>
-    <p class="muted">Hãy tạo hồ sơ trẻ đầu tiên để bắt đầu cấu hình thời gian sử dụng, lịch tuần 7×48 và ghép đôi thiết bị Windows.</p>
+
     {% if is_parent_or_admin %}
-    <button type="button" class="btn btn-primary" onclick="document.getElementById('modal-add-child').classList.add('open')">+ Tạo hồ sơ trẻ đầu tiên</button>
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Ghép đôi thiết bị</h2>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-gen-code" data-child="{{ selected_child.id }}">Tạo mã ghép 8 ký tự</button>
+      </div>
+      <div id="enroll-box" class="enroll-box" style="display: none;">
+        <div id="enroll-code-text" class="enroll-code">--------</div>
+        <div id="enroll-countdown" class="badge badge-warning" style="margin-bottom: 0.55rem;">10:00</div>
+        <div><button type="button" class="btn btn-sm" id="btn-copy-code">Sao chép</button></div>
+      </div>
+    </div>
     {% endif %}
-  </section>
+  </div>
+
+  <!-- Cột phải: Yêu cầu từ trẻ -->
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">Yêu cầu</h2>
+      <a href="/dashboard/children/{{ selected_child.id }}/reports" class="btn btn-sm">Báo cáo →</a>
+    </div>
+
+    {% if recent_requests %}
+      {% for rq in recent_requests %}
+      <div class="subcard">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+          <strong>
+            {% if rq.request_type == 'extra_time' %}
+            +{{ rq.requested_minutes or 15 }} phút
+            {% else %}
+            Chặn nhầm · <code>{{ rq.subject }}</code>
+            {% endif %}
+          </strong>
+          {% if rq.status == 'pending' %}
+          <span class="badge badge-warning">Chờ duyệt</span>
+          {% elif rq.status == 'approved' %}
+          <span class="badge badge-success">Đã duyệt</span>
+          {% else %}
+          <span class="badge badge-danger">Từ chối</span>
+          {% endif %}
+        </div>
+        {% if rq.reason %}
+        <div style="margin: 0.35rem 0; font-size: 0.88rem;">{{ rq.reason }}</div>
+        {% endif %}
+        <div class="muted" style="font-size: 0.76rem;">{{ rq.created_at.strftime('%d/%m %H:%M') }}</div>
+
+        {% if rq.status == 'pending' and is_parent_or_admin %}
+        <div class="js-review-box" data-req-id="{{ rq.id }}" data-req-type="{{ rq.request_type }}" style="margin-top: 0.55rem;">
+          <input type="text" class="form-control js-parent-note" placeholder="Lời nhắn ngắn..." style="margin-bottom: 0.45rem;" />
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            {% if rq.request_type == 'extra_time' %}
+            <label class="muted">
+              Phút: <input type="number" class="js-grant-minutes form-control" min="5" max="120" value="{{ rq.requested_minutes or 15 }}" style="display: inline-block; width: 70px; padding: 0.25rem 0.45rem;" />
+            </label>
+            {% else %}
+            <label class="muted" style="display: flex; align-items: center; gap: 0.35rem;">
+              <input type="checkbox" class="js-auto-allow" checked /> Mở chặn tự động
+            </label>
+            {% endif %}
+            <div style="display: flex; gap: 0.4rem;">
+              <button type="button" class="btn btn-success btn-sm js-review-btn" data-decision="approved">Duyệt</button>
+              <button type="button" class="btn btn-danger btn-sm js-review-btn" data-decision="rejected">Từ chối</button>
+            </div>
+          </div>
+        </div>
+        {% elif rq.parent_note %}
+        <div class="muted" style="margin-top: 0.3rem;">Phản hồi: {{ rq.parent_note }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    {% else %}
+    <p class="muted" style="margin: 0;">Không có yêu cầu mới.</p>
+    {% endif %}
+  </div>
+</section>
+{% else %}
+<section class="card" style="text-align: center; padding: 2.5rem 1rem;">
+  <h2 style="margin: 0 0 0.75rem;">Tạo hồ sơ đầu tiên</h2>
+  {% if is_parent_or_admin %}
+  <button type="button" class="btn btn-primary" onclick="document.getElementById('modal-add-child').classList.add('open')">+ Thêm trẻ</button>
   {% endif %}
-</main>
+</section>
+{% endif %}
 
 {% if is_parent_or_admin %}
-<!-- Modal thêm hồ sơ trẻ -->
 <div id="modal-add-child" class="modal-backdrop">
   <div class="modal-box">
-    <h3 style="margin-top: 0; color: var(--primary-dark);">Thêm hồ sơ trẻ mới</h3>
+    <h3 style="margin: 0 0 1rem;">Thêm hồ sơ trẻ</h3>
     <form id="form-add-child">
       <div class="form-group">
-        <label for="child-name">Tên của trẻ</label>
-        <input id="child-name" class="form-control" required placeholder="Ví dụ: Bé An" />
+        <label for="child-name">Tên</label>
+        <input id="child-name" class="form-control" required placeholder="Bé An" />
       </div>
       <div class="form-group">
-        <label for="child-age-group">Nhóm độ tuổi (chính sách lọc mặc định)</label>
+        <label for="child-age-group">Độ tuổi</label>
         <select id="child-age-group" class="form-control">
-          <option value="6-11" selected>6–11 tuổi (chặn MXH &amp; nội dung không phù hợp)</option>
-          <option value="12-15">12–15 tuổi (chặn nội dung không phù hợp)</option>
+          <option value="6-11" selected>6–11 tuổi</option>
+          <option value="12-15">12–15 tuổi</option>
           <option value="16+">16+ tuổi</option>
         </select>
       </div>
       <div class="form-group">
-        <label for="child-notes">Ghi chú phụ huynh (tùy chọn — mã hóa AES-GCM)</label>
-        <input id="child-notes" class="form-control" placeholder="Lớp học hoặc lịch học thêm..." />
+        <label for="child-notes">Ghi chú (tùy chọn)</label>
+        <input id="child-notes" class="form-control" />
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
-        <button type="button" class="btn btn-outline" onclick="document.getElementById('modal-add-child').classList.remove('open')">Hủy</button>
-        <button type="submit" class="btn btn-primary">Lưu hồ sơ</button>
+        <button type="button" class="btn" onclick="document.getElementById('modal-add-child').classList.remove('open')">Hủy</button>
+        <button type="submit" class="btn btn-primary">Lưu</button>
       </div>
     </form>
   </div>
 </div>
 
 {% if selected_child and not selected_child.child_user_id %}
-<!-- Modal tạo tài khoản child-view (NT5) -->
 <div id="modal-child-account" class="modal-backdrop">
   <div class="modal-box">
-    <h3 style="margin-top: 0; color: var(--primary-dark);">Tạo tài khoản chỉ xem (child-view — NT5)</h3>
-    <p class="muted">Cho phép <strong>{{ selected_child.name }}</strong> đăng nhập trình duyệt xem báo cáo và nhật ký thay đổi luật mà không thể sửa chính sách.</p>
+    <h3 style="margin: 0 0 1rem;">Tài khoản cho {{ selected_child.name }}</h3>
     <form id="form-child-account" data-child="{{ selected_child.id }}">
       <div class="form-group">
-        <label for="ca-email">Email tài khoản của trẻ</label>
+        <label for="ca-email">Email</label>
         <input id="ca-email" type="email" class="form-control" required placeholder="bean@example.com" />
       </div>
       <div class="form-group">
-        <label for="ca-password">Mật khẩu (tối thiểu 10 ký tự)</label>
+        <label for="ca-password">Mật khẩu (≥ 10 ký tự)</label>
         <input id="ca-password" type="password" class="form-control" minlength="10" required />
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
-        <button type="button" class="btn btn-outline" onclick="document.getElementById('modal-child-account').classList.remove('open')">Hủy</button>
-        <button type="submit" class="btn btn-primary">Tạo tài khoản</button>
+        <button type="button" class="btn" onclick="document.getElementById('modal-child-account').classList.remove('open')">Hủy</button>
+        <button type="submit" class="btn btn-primary">Tạo</button>
       </div>
     </form>
   </div>
@@ -267,13 +234,10 @@
 {% block scripts %}
 <script>
 const openAddChild = document.getElementById("btn-open-add-child");
-if (openAddChild) {
-  openAddChild.addEventListener("click", () => document.getElementById("modal-add-child").classList.add("open"));
-}
+if (openAddChild) openAddChild.addEventListener("click", () => document.getElementById("modal-add-child").classList.add("open"));
+
 const openChildAcc = document.getElementById("btn-open-child-account");
-if (openChildAcc) {
-  openChildAcc.addEventListener("click", () => document.getElementById("modal-child-account").classList.add("open"));
-}
+if (openChildAcc) openChildAcc.addEventListener("click", () => document.getElementById("modal-child-account").classList.add("open"));
 
 const formAddChild = document.getElementById("form-add-child");
 if (formAddChild) {
@@ -299,54 +263,47 @@ const formChildAcc = document.getElementById("form-child-account");
 if (formChildAcc) {
   formChildAcc.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const childId = formChildAcc.dataset.child;
     try {
-      await KidGuard.apiFetch(`/auth/children/${childId}/child-account`, {
+      await KidGuard.apiFetch(`/auth/children/${formChildAcc.dataset.child}/child-account`, {
         method: "POST",
         body: JSON.stringify({
           email: document.getElementById("ca-email").value.trim(),
           password: document.getElementById("ca-password").value,
         }),
       });
-      KidGuard.showToast("Đã tạo tài khoản child-view thành công!", "success");
-      setTimeout(() => window.location.reload(), 700);
+      KidGuard.showToast("Đã tạo tài khoản trẻ.", "success");
+      setTimeout(() => window.location.reload(), 600);
     } catch (err) {
       KidGuard.showToast(err.message, "danger");
     }
   });
 }
 
-// Sinh mã ghép 8 ký tự kèm đếm ngược 10 phút
 let enrollTimer = null;
 const btnGenCode = document.getElementById("btn-gen-code");
 if (btnGenCode) {
   btnGenCode.addEventListener("click", async () => {
-    const childId = Number(btnGenCode.dataset.child);
     try {
       const data = await KidGuard.apiFetch("/enroll/code", {
         method: "POST",
-        body: JSON.stringify({ child_id: childId }),
+        body: JSON.stringify({ child_id: Number(btnGenCode.dataset.child) }),
       });
-      const box = document.getElementById("enroll-box");
-      const codeEl = document.getElementById("enroll-code-text");
-      const cdEl = document.getElementById("enroll-countdown");
-      codeEl.textContent = data.code;
-      box.style.display = "block";
+      document.getElementById("enroll-code-text").textContent = data.code;
+      document.getElementById("enroll-box").style.display = "block";
       const rawExpires = String(data.expires_at || "").trim();
       const hasTz = /(?:Z|[+-]\d{2}:\d{2})$/i.test(rawExpires);
       const expiresAt = new Date(hasTz ? rawExpires : `${rawExpires}Z`).getTime();
-
+      const cdEl = document.getElementById("enroll-countdown");
       if (enrollTimer) clearInterval(enrollTimer);
       const updateTimer = () => {
         const rem = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
         const mm = String(Math.floor(rem / 60)).padStart(2, "0");
         const ss = String(rem % 60).padStart(2, "0");
-        cdEl.textContent = rem > 0 ? `Còn hiệu lực: ${mm}:${ss}` : "Mã đã hết hạn — hãy tạo mã mới";
+        cdEl.textContent = rem > 0 ? `${mm}:${ss}` : "Hết hạn";
         if (rem <= 0 && enrollTimer) clearInterval(enrollTimer);
       };
       updateTimer();
       enrollTimer = setInterval(updateTimer, 1000);
-      KidGuard.showToast("Đã tạo mã ghép đôi 8 ký tự (hạn 10 phút).", "success");
     } catch (err) {
       KidGuard.showToast(err.message, "danger");
     }
@@ -359,28 +316,22 @@ if (btnCopyCode) {
     const code = document.getElementById("enroll-code-text").textContent.trim();
     try {
       await navigator.clipboard.writeText(code);
-      KidGuard.showToast(`Đã sao chép mã ${code}`, "success");
+      KidGuard.showToast(`Đã sao chép ${code}`, "success");
     } catch (_) {
-      KidGuard.showToast(`Mã ghép: ${code}`, "info");
+      KidGuard.showToast(code, "info");
     }
   });
 }
 
-// Lệnh khẩn thời gian thực (< 5s qua WebSocket)
 document.querySelectorAll(".js-cmd").forEach((btn) => {
   btn.addEventListener("click", async () => {
-    const deviceId = btn.dataset.device;
-    const cmdType = btn.dataset.cmd;
     btn.disabled = true;
     try {
       const res = await KidGuard.apiFetch("/commands", {
         method: "POST",
-        body: JSON.stringify({ device_id: deviceId, command_type: cmdType, payload: {} }),
+        body: JSON.stringify({ device_id: btn.dataset.device, command_type: btn.dataset.cmd, payload: {} }),
       });
-      const delivery = res.delivered_realtime
-        ? "Đã đẩy tức thì qua WebSocket (< 5s)!"
-        : "Thiết bị đang ngoại tuyến — lệnh đã xếp hàng chờ heartbeat.";
-      KidGuard.showToast(`Lệnh '${cmdType}' thành công. ${delivery}`, "success");
+      KidGuard.showToast(res.delivered_realtime ? "Đã gửi tức thì." : "Đã xếp hàng chờ.", "success");
     } catch (err) {
       KidGuard.showToast(err.message, "danger");
     } finally {
@@ -389,44 +340,39 @@ document.querySelectorAll(".js-cmd").forEach((btn) => {
   });
 });
 
-// Thu hồi thiết bị
 document.querySelectorAll(".js-revoke").forEach((btn) => {
   btn.addEventListener("click", async () => {
-    if (!confirm("Bạn có chắc muốn thu hồi thiết bị này? Thiết bị sẽ ngừng đồng bộ và cần ghép đôi lại.")) return;
+    if (!confirm("Thu hồi thiết bị này?")) return;
     try {
       await KidGuard.apiFetch(`/enroll/devices/${btn.dataset.device}/revoke`, { method: "POST" });
-      KidGuard.showToast("Đã thu hồi thiết bị thành công.", "success");
-      setTimeout(() => window.location.reload(), 600);
+      window.location.reload();
     } catch (err) {
       KidGuard.showToast(err.message, "danger");
     }
   });
 });
 
-// Duyệt / Từ chối yêu cầu của trẻ (NT3)
 document.querySelectorAll(".js-review-btn").forEach((btn) => {
   btn.addEventListener("click", async () => {
     const box = btn.closest(".js-review-box");
-    const reqId = box.dataset.reqId;
-    const reqType = box.dataset.reqType;
-    const decision = btn.dataset.decision;
-    const parentNote = box.querySelector(".js-parent-note").value.trim();
-    const payload = { decision, parent_note: parentNote };
-    if (reqType === "extra_time") {
-      const minsInput = box.querySelector(".js-grant-minutes");
-      if (minsInput) payload.grant_minutes = Number(minsInput.value || 15);
+    const payload = {
+      decision: btn.dataset.decision,
+      parent_note: box.querySelector(".js-parent-note").value.trim(),
+    };
+    if (box.dataset.reqType === "extra_time") {
+      const m = box.querySelector(".js-grant-minutes");
+      if (m) payload.grant_minutes = Number(m.value || 15);
     } else {
-      const allowCb = box.querySelector(".js-auto-allow");
-      payload.auto_allow = Boolean(allowCb && allowCb.checked);
+      const cb = box.querySelector(".js-auto-allow");
+      payload.auto_allow = Boolean(cb && cb.checked);
     }
     btn.disabled = true;
     try {
-      await KidGuard.apiFetch(`/requests/${reqId}/review`, {
+      await KidGuard.apiFetch(`/requests/${box.dataset.reqId}/review`, {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      KidGuard.showToast(decision === "approved" ? "Đã duyệt yêu cầu của trẻ!" : "Đã từ chối yêu cầu.", "success");
-      setTimeout(() => window.location.reload(), 600);
+      window.location.reload();
     } catch (err) {
       KidGuard.showToast(err.message, "danger");
       btn.disabled = false;

@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% block body %}
+<!-- Giao diện riêng biệt cho Trẻ (Không dùng sidebar quản trị của phụ huynh) -->
+<header class="control-topbar">
+  <div class="brand" style="padding: 0;">
+    <span class="brand-icon child-icon">🌟</span>
+    <span>Xin chào, {{ selected_child.name }}</span>
+  </div>
+  <div class="topbar-actions">
+    <a href="/dashboard/children/{{ selected_child.id }}/reports" class="btn btn-sm">Báo cáo chi tiết</a>
+    <button type="button" class="theme-toggle js-theme-toggle">☀️ Sáng</button>
+    <button id="btn-logout" type="button" class="btn btn-sm">Đăng xuất</button>
+  </div>
+</header>
+
+<!-- Hero Card: Hôm nay em đã dùng gì -->
+<section class="card child-hero">
+  <div>
+    <span class="badge badge-success" style="margin-bottom: 0.5rem;">Hôm nay em đã dùng gì</span>
+    <div class="child-big-clock">{{ "%.0f"|format(report.today_usage_minutes) }} phút</div>
+    <div class="muted" style="margin-top: 0.25rem;">
+      Tuần này: <strong>{{ "%.0f"|format(report.week_usage_minutes) }} phút</strong>
+      {% if rules %} · Hạn mức ngày thường <strong>{{ rules.weekday_quota_minutes }}p</strong> · Cuối tuần <strong>{{ rules.weekend_quota_minutes }}p</strong>{% endif %}
+    </div>
+    <div class="chip-list" style="margin-top: 0.85rem;">
+      {% for w in today_windows %}
+      <span class="chip" style="background: var(--child-soft); color: var(--child-accent);">🕒 {{ w }}</span>
+      {% else %}
+      <span class="badge badge-warning">Hôm nay đang khóa</span>
+      {% endfor %}
+    </div>
+  </div>
+  <div id="child-chart-daily"></div>
+</section>
+
+<!-- Bento 3 thẻ: Ứng dụng · Trang web · Quy tắc hiện tại -->
+<section class="grid-3">
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">🖥️ Ứng dụng hay dùng</h2>
+    </div>
+    {% if report.top_apps %}
+      {% for item in report.top_apps[:6] %}
+      <div style="display: flex; justify-content: space-between; padding: 0.42rem 0; border-bottom: 1px solid var(--glass-border);">
+        <strong>{{ item.subject }}</strong>
+        <span class="muted">{{ "%.0f"|format(item.duration_sec / 60) }}p</span>
+      </div>
+      {% endfor %}
+    {% else %}
+    <p class="muted" style="margin: 0;">Chưa có dữ liệu.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">🌐 Trang web hay vào</h2>
+    </div>
+    {% if report.top_domains %}
+      {% for item in report.top_domains[:6] %}
+      <div style="display: flex; justify-content: space-between; padding: 0.42rem 0; border-bottom: 1px solid var(--glass-border);">
+        <code>{{ item.subject }}</code>
+        <span class="muted">{{ item.count }} lượt</span>
+      </div>
+      {% endfor %}
+    {% else %}
+    <p class="muted" style="margin: 0;">Chưa có dữ liệu.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">📋 Quy tắc đang áp dụng</h2>
+      {% if policy %}<span class="badge badge-info">v{{ policy.version }}</span>{% endif %}
+    </div>
+    {% if rules %}
+    <div class="muted" style="margin-bottom: 0.45rem;">Nhóm đang chặn:</div>
+    <div class="chip-list">
+      {% for cat in rules.domain_rules.blocked_categories %}
+      <span class="badge badge-danger">{{ domain_category_labels.get(cat, cat) }}</span>
+      {% else %}
+      <span class="badge badge-success">Không chặn nhóm nào</span>
+      {% endfor %}
+    </div>
+    <div class="muted" style="margin-top: 0.85rem;">Người đặt luật: <strong>{{ rules.rule_author or 'Phụ huynh' }}</strong></div>
+    {% endif %}
+  </div>
+</section>
+
+<!-- 2 thẻ dưới: Yêu cầu của em & Nhật ký thay đổi luật -->
+<section class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">💬 Yêu cầu của em</h2>
+      <span class="badge badge-info">{{ report.recent_requests | length }}</span>
+    </div>
+    {% if report.recent_requests %}
+      {% for rq in report.recent_requests[:6] %}
+      <div class="subcard">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <strong>
+            {% if rq.request_type == 'extra_time' %}+{{ rq.requested_minutes or 15 }} phút{% else %}{{ rq.subject }}{% endif %}
+          </strong>
+          {% if rq.status == 'approved' %}
+          <span class="badge badge-success">Đã duyệt</span>
+          {% elif rq.status == 'rejected' %}
+          <span class="badge badge-danger">Từ chối</span>
+          {% else %}
+          <span class="badge badge-warning">Đang chờ</span>
+          {% endif %}
+        </div>
+        {% if rq.parent_note %}
+        <div class="muted" style="margin-top: 0.25rem;">{{ rq.parent_note }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    {% else %}
+    <p class="muted" style="margin: 0;">Chưa có yêu cầu nào.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">📜 Nhật ký thay đổi luật</h2>
+    </div>
+    {% if audit_timeline %}
+      {% for ev in audit_timeline[:8] %}
+      <div class="timeline-item">
+        <span class="timeline-dot"></span>
+        <div>
+          <strong style="font-size: 0.88rem;">{{ ev.label }}</strong>
+          <div class="muted" style="font-size: 0.78rem;">{{ ev.actor }} · {{ ev.time }}</div>
+        </div>
+      </div>
+      {% endfor %}
+    {% else %}
+    <p class="muted" style="margin: 0;">Chưa có thay đổi nào.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CHILD_REPORT = {{ report_json | safe }};
+KidGuard.renderSvgBarChart("child-chart-daily", CHILD_REPORT.daily_usage || [], "date", "duration_minutes", "#34d399");
+</script>
+{% endblock %}

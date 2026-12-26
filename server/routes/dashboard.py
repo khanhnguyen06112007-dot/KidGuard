@@ -1,8 +1,9 @@
-"""[D2] Router giao diện Dashboard Phụ huynh & Chế độ xem minh bạch (Jinja2 Responsive)."""
+"""[D2] Router giao diện Dashboard Phụ huynh & Không gian riêng cho Trẻ (Glass Control Center)."""
 
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,12 +34,32 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 router = APIRouter(tags=["dashboard"], include_in_schema=False)
 
 DOMAIN_CATEGORY_LABELS: dict[str, str] = {
-    "education": "Giáo dục & Học tập",
+    "education": "Giáo dục",
     "entertainment": "Giải trí",
     "social": "Mạng xã hội",
-    "games": "Trò chơi trực tuyến",
-    "age_inappropriate": "Không phù hợp lứa tuổi (mô phỏng)",
+    "games": "Trò chơi",
+    "age_inappropriate": "18+ (mô phỏng)",
     "uncategorized": "Chưa phân loại",
+}
+
+AUDIT_LABELS_VI: dict[str, str] = {
+    "policy.create_default": "Tạo luật mặc định",
+    "policy.update": "Sửa chính sách",
+    "policy.reset": "Đặt lại mặc định",
+    "policy.allow_from_request": "Mở chặn theo yêu cầu",
+    "policy.version_deleted": "Xóa bản luật cũ",
+    "command.lock_now": "Khóa ngay",
+    "command.unlock": "Mở khóa",
+    "command.add_15m": "Cộng +15 phút",
+    "command.wipe_local_data": "Xóa bộ đệm máy",
+    "request.approved": "Duyệt yêu cầu",
+    "request.rejected": "Từ chối yêu cầu",
+    "device.enrolled": "Ghép đôi thiết bị",
+    "device.revoked": "Thu hồi thiết bị",
+    "enrollment.code_created": "Tạo mã ghép",
+    "child.create": "Tạo hồ sơ",
+    "child.child_account_created": "Tạo tài khoản trẻ",
+    "child.data_wiped": "Xóa toàn bộ dữ liệu",
 }
 
 
@@ -56,6 +77,33 @@ def _safe_json_load(raw: str | None) -> Any:
         return raw
 
 
+def _today_allowed_windows(rules: dict[str, Any] | None) -> list[str]:
+    if not isinstance(rules, dict):
+        return ["07:00 - 21:00"]
+    matrix = rules.get("weekly_schedule")
+    if not isinstance(matrix, list) or len(matrix) != 7:
+        return ["07:00 - 21:00"]
+    row = matrix[datetime.now().weekday()]
+    if not isinstance(row, list) or len(row) != 48:
+        return ["07:00 - 21:00"]
+    windows: list[str] = []
+    start: int | None = None
+
+    def _fmt(slot: int) -> str:
+        hh, mm = divmod(slot * 30, 60)
+        return f"{hh:02d}:{mm:02d}"
+
+    for idx, val in enumerate(row):
+        if int(val) == 1 and start is None:
+            start = idx
+        elif int(val) != 1 and start is not None:
+            windows.append(f"{_fmt(start)} - {_fmt(idx)}")
+            start = None
+    if start is not None:
+        windows.append(f"{_fmt(start)} - 24:00")
+    return windows
+
+
 @router.get("/", response_class=HTMLResponse)
 def index_page(request: Request, db: Session = Depends(get_db)):
     session = _optional_session(request, db)
@@ -70,7 +118,7 @@ def login_page(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         request,
         "login.html",
-        {"page_title": "Đăng nhập — KidGuard", "user": None, "csrf_token": ""},
+        {"page_title": "Đăng nhập · KidGuard", "user": None, "csrf_token": ""},
     )
 
 
@@ -81,7 +129,7 @@ def register_page(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         request,
         "register.html",
-        {"page_title": "Đăng ký tài khoản phụ huynh — KidGuard", "user": None, "csrf_token": ""},
+        {"page_title": "Đăng ký · KidGuard", "user": None, "csrf_token": ""},
     )
 
 
@@ -109,15 +157,57 @@ def dashboard_home(
         else:
             selected_child = children[0]
 
-    devices = (
-        list_authorized_devices(db, user, child_id=selected_child.id)
-        if selected_child is not None
-        else []
-    )
     active_policy = (
         get_or_create_active_policy(db, selected_child, ip_address=get_client_ip(request))
         if selected_child is not None
         else None
+    )
+    policy_rules = json.loads(active_policy.rules_json) if active_policy else None
+
+    # Giao diện riêng biệt hoàn toàn cho tài khoản Trẻ (child-view)
+    if user.role == "child-view" and selected_child is not None:
+        report = build_child_report(db, selected_child, days=7)
+        audit_stmt = scope_child_owned_query(
+            select(AuditLog), AuditLog, user, child_id=selected_child.id, write=False
+        )
+        audit_rows = list(
+            db.execute(
+                audit_stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).limit(15)
+            )
+            .scalars()
+            .all()
+        )
+        audit_timeline = [
+            {
+                "time": r.created_at.strftime("%d/%m %H:%M"),
+                "actor": r.actor_email or "Hệ thống",
+                "label": AUDIT_LABELS_VI.get(r.action, r.action),
+            }
+            for r in audit_rows
+        ]
+        return templates.TemplateResponse(
+            request,
+            "child_home.html",
+            {
+                "page_title": f"{selected_child.name} · KidGuard",
+                "active_nav": "dashboard",
+                "user": user,
+                "csrf_token": session.csrf_token,
+                "selected_child": selected_child,
+                "report": report,
+                "report_json": report.model_dump_json(),
+                "policy": active_policy,
+                "rules": policy_rules,
+                "today_windows": _today_allowed_windows(policy_rules),
+                "audit_timeline": audit_timeline,
+                "domain_category_labels": DOMAIN_CATEGORY_LABELS,
+            },
+        )
+
+    devices = (
+        list_authorized_devices(db, user, child_id=selected_child.id)
+        if selected_child is not None
+        else []
     )
     requests_list: list[ChildRequest] = []
     if selected_child is not None:
@@ -143,7 +233,7 @@ def dashboard_home(
         request,
         "dashboard.html",
         {
-            "page_title": "Tổng quan gia đình — KidGuard",
+            "page_title": "Bảng điều khiển · KidGuard",
             "active_nav": "dashboard",
             "user": user,
             "csrf_token": session.csrf_token,
@@ -153,7 +243,7 @@ def dashboard_home(
             "devices": devices,
             "active_devices": active_devices,
             "active_policy": active_policy,
-            "policy_rules": json.loads(active_policy.rules_json) if active_policy else None,
+            "policy_rules": policy_rules,
             "pending_requests": pending_requests,
             "recent_requests": requests_list,
         },
@@ -180,7 +270,7 @@ def child_policy_page(
         request,
         "policy.html",
         {
-            "page_title": f"Chính sách {child.name} — KidGuard",
+            "page_title": f"Chính sách · {child.name}",
             "active_nav": "policy",
             "user": user,
             "csrf_token": session.csrf_token,
@@ -236,8 +326,7 @@ def child_reports_page(
             "id": r.id,
             "actor_email": r.actor_email or "Hệ thống",
             "action": r.action,
-            "target_type": r.target_type,
-            "target_id": r.target_id,
+            "action_label": AUDIT_LABELS_VI.get(r.action, r.action),
             "ip_address": r.ip_address or "—",
             "old_value_pretty": json.dumps(_safe_json_load(r.old_value_json), ensure_ascii=False, indent=2)
             if r.old_value_json
@@ -255,7 +344,7 @@ def child_reports_page(
         request,
         "reports.html",
         {
-            "page_title": f"Báo cáo & Kiểm toán {child.name} — KidGuard",
+            "page_title": f"Báo cáo · {child.name}",
             "active_nav": "reports",
             "user": user,
             "csrf_token": session.csrf_token,

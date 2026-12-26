@@ -1,45 +1,56 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="csrf-token" content="{{ csrf_token or '' }}" />
-  <title>{{ page_title or "KidGuard (OpenGuard Kids)" }}</title>
+  <title>{{ page_title or "KidGuard" }}</title>
   <link rel="stylesheet" href="/static/css/style.css" />
+  <script>
+    (function(){
+      var t = localStorage.getItem("kidguard_theme") || "dark";
+      document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+    })();
+  </script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a class="brand" href="{{ '/dashboard' if user else '/login' }}">
-        <span class="brand-badge">🛡️ KidGuard</span>
-        <span>OpenGuard Kids</span>
-      </a>
-
-      {% if user %}
-      <nav class="nav-links" aria-label="Điều hướng chính">
-        <a href="/dashboard{% if selected_child %}?child_id={{ selected_child.id }}{% endif %}" class="{% if active_nav == 'dashboard' %}active{% endif %}">Tổng quan</a>
-        {% if selected_child %}
-        <a href="/dashboard/children/{{ selected_child.id }}/policy" class="{% if active_nav == 'policy' %}active{% endif %}">Chính sách &amp; Lịch 7×48</a>
-        <a href="/dashboard/children/{{ selected_child.id }}/reports" class="{% if active_nav == 'reports' %}active{% endif %}">Báo cáo &amp; Kiểm toán</a>
-        {% endif %}
-      </nav>
-      <div class="user-area">
-        <span>{{ user.full_name or user.email }}</span>
-        <span class="role-pill">
-          {% if user.role == 'parent' %}Phụ huynh{% elif user.role == 'child-view' %}Trẻ (chỉ xem NT5){% else %}Admin{% endif %}
-        </span>
-        <button id="btn-logout" type="button" class="btn btn-sm btn-ghost-light">Đăng xuất</button>
+  {% if user %}
+  <div class="app-shell {% if user.role == 'child-view' %}child-shell{% endif %}">
+    {% if user.role != 'child-view' %}
+    <aside class="sidebar">
+      <div>
+        <a class="brand" href="/dashboard">
+          <span class="brand-icon">🛡️</span>
+          <span>KidGuard</span>
+        </a>
+        <nav class="side-nav">
+          <a href="/dashboard{% if selected_child %}?child_id={{ selected_child.id }}{% endif %}" class="side-link {% if active_nav == 'dashboard' %}active{% endif %}">🎛️ Tổng quan</a>
+          {% if selected_child %}
+          <a href="/dashboard/children/{{ selected_child.id }}/policy" class="side-link {% if active_nav == 'policy' %}active{% endif %}">⚙️ Chính sách</a>
+          <a href="/dashboard/children/{{ selected_child.id }}/reports" class="side-link {% if active_nav == 'reports' %}active{% endif %}">📊 Báo cáo</a>
+          {% endif %}
+        </nav>
       </div>
-      {% else %}
-      <nav class="nav-links">
-        <a href="/login">Đăng nhập</a>
-        <a href="/register">Đăng ký phụ huynh</a>
-      </nav>
-      {% endif %}
-    </div>
-  </header>
+      <div class="side-footer">
+        <div class="user-chip">
+          <span class="user-name">{{ user.full_name or user.email }}</span>
+          <button type="button" class="theme-toggle js-theme-toggle">☀️ Sáng</button>
+        </div>
+        <button id="btn-logout" type="button" class="btn btn-sm btn-block">Đăng xuất</button>
+      </div>
+    </aside>
+    {% endif %}
 
-  {% block body %}{% endblock %}
+    <div class="main-col">
+      {% block body %}{% endblock %}
+    </div>
+  </div>
+  {% else %}
+  <div class="auth-theme-corner">
+    <button type="button" class="theme-toggle js-theme-toggle">☀️ Sáng</button>
+  </div>
+  {% block auth_body %}{% endblock %}
+  {% endif %}
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
   <script src="/static/js/app.js"></script>

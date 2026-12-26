@@ -1,14 +1,4 @@
-"""[D1.1–D1.4] Các hộp thoại minh bạch dành cho trẻ trong OGK-Agent Tray UI.
-
-Bao gồm:
-- EnrollmentDialog (D1.1): Ghép đôi thiết bị bằng mã 8 ký tự.
-- TimeStatusDialog (D1.2): Đồng hồ thời gian còn lại, khung giờ cho phép hôm nay & ngân sách nhóm app.
-- QuotaWarningDialog (D1.2): Cảnh báo các mốc 10 / 5 / 1 phút.
-- GracePeriodDialog (D1.2): Đếm ngược ân hạn 60 giây để trẻ kịp lưu bài.
-- ExtraTimeRequestDialog & FalsePositiveRequestDialog (D1.3): Nút 'Xin thêm giờ' & 'Báo chặn nhầm' (NT3).
-- RequestFeedbackDialog (D1.3): Thông báo phản hồi khi phụ huynh duyệt / từ chối yêu cầu.
-- BlockExplanationDialog (D1.4): Pop-up giải thích minh bạch khi chặn ứng dụng / web (NT4).
-"""
+"""[D1.1–D1.4] Hộp thoại tối giản (Sáng / Tối) dành cho trẻ trong OGK-Agent Tray UI."""
 
 from __future__ import annotations
 
@@ -18,19 +8,56 @@ from typing import Any
 
 from agent.tray.ipc_client import IPCClient, IPCClientError, format_duration_vi
 
-# Bảng màu thân thiện, dịu mắt cho trẻ em
-PALETTE = {
-    "bg": "#F4F8FB",
-    "card": "#FFFFFF",
-    "primary": "#1D6FA5",
-    "primary_dark": "#15547E",
-    "success": "#1E8E5A",
-    "warning": "#D97706",
-    "danger": "#C83E3B",
-    "text": "#1E293B",
-    "muted": "#526277",
-    "border": "#DCE5EE",
+THEMES: dict[str, dict[str, str]] = {
+    "dark": {
+        "bg": "#0F172A",
+        "card": "#1E293B",
+        "tile": "#263449",
+        "primary": "#38BDF8",
+        "primary_dark": "#0EA5E9",
+        "success": "#34D399",
+        "warning": "#FBBF24",
+        "danger": "#F87171",
+        "text": "#F1F5F9",
+        "muted": "#94A3B8",
+        "border": "#334155",
+        "input_bg": "#0B1220",
+    },
+    "light": {
+        "bg": "#EDF3FA",
+        "card": "#FFFFFF",
+        "tile": "#F5F9FF",
+        "primary": "#0284C7",
+        "primary_dark": "#0369A1",
+        "success": "#059669",
+        "warning": "#D97706",
+        "danger": "#DC2626",
+        "text": "#0F172A",
+        "muted": "#475569",
+        "border": "#CBD5E1",
+        "input_bg": "#FFFFFF",
+    },
 }
+
+_CURRENT_THEME = "dark"
+PALETTE: dict[str, str] = dict(THEMES[_CURRENT_THEME])
+
+
+def get_theme_name() -> str:
+    return _CURRENT_THEME
+
+
+def set_theme_name(name: str) -> dict[str, str]:
+    global _CURRENT_THEME
+    _CURRENT_THEME = "light" if name == "light" else "dark"
+    PALETTE.clear()
+    PALETTE.update(THEMES[_CURRENT_THEME])
+    return dict(PALETTE)
+
+
+def toggle_theme_name() -> str:
+    set_theme_name("light" if _CURRENT_THEME == "dark" else "dark")
+    return _CURRENT_THEME
 
 
 def _import_tk():
@@ -52,9 +79,13 @@ def _center_window(win: Any, width: int, height: int) -> None:
 def _make_toplevel(master: Any, title: str, width: int, height: int, topmost: bool = True) -> Any:
     tk, _, _ = _import_tk()
     win = tk.Toplevel(master)
-    win.title(f"KidGuard — {title}")
+    win.title(f"KidGuard · {title}")
     win.configure(bg=PALETTE["bg"])
     win.resizable(False, False)
+    try:
+        win.attributes("-alpha", 0.96)
+    except Exception:
+        pass
     if topmost:
         try:
             win.attributes("-topmost", True)
@@ -69,79 +100,103 @@ def _make_toplevel(master: Any, title: str, width: int, height: int, topmost: bo
     return win
 
 
+def _styled_button(parent: Any, text: str, command: Any, *, tone: str = "card") -> Any:
+    tk, _, _ = _import_tk()
+    if tone == "primary":
+        bg, fg = PALETTE["primary_dark"], "#FFFFFF"
+    elif tone == "danger":
+        bg, fg = PALETTE["danger"], "#FFFFFF"
+    elif tone == "success":
+        bg, fg = PALETTE["success"], "#0F172A"
+    else:
+        bg, fg = PALETTE["tile"], PALETTE["text"]
+    return tk.Button(
+        parent,
+        text=text,
+        command=command,
+        bg=bg,
+        fg=fg,
+        activebackground=PALETTE["primary"],
+        activeforeground="#FFFFFF",
+        relief="flat",
+        bd=0,
+        padx=14,
+        pady=7,
+        font=("Segoe UI", 9, "bold"),
+        cursor="hand2",
+    )
+
+
 def show_enrollment_dialog(
     master: Any,
     ipc_client: IPCClient,
     *,
     on_enrolled: Callable[[dict[str, Any]], None] | None = None,
 ) -> Any:
-    """[D1.1] Hộp thoại ghép đôi thiết bị bằng mã 8 ký tự (điểm đồng ý Nghị định 13/2023)."""
-    tk, ttk, messagebox = _import_tk()
-    win = _make_toplevel(master, "Ghép đôi thiết bị", 470, 355)
+    """[D1.1] Hộp thoại ghép đôi thiết bị bằng mã 8 ký tự."""
+    tk, _, messagebox = _import_tk()
+    win = _make_toplevel(master, "Ghép đôi", 400, 290)
 
     frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
     frame.pack(fill="both", expand=True)
 
-    tk.Label(
-        frame,
-        text="Ghép đôi máy tính với KidGuard",
-        font=("Segoe UI", 14, "bold"),
-        fg=PALETTE["primary_dark"],
-        bg=PALETTE["bg"],
-    ).pack(anchor="w")
+    tk.Label(frame, text="Ghép đôi thiết bị", font=("Segoe UI", 14, "bold"), fg=PALETTE["text"], bg=PALETTE["bg"]).pack(anchor="w")
+    tk.Label(frame, text="Nhập mã 8 ký tự từ Dashboard phụ huynh", font=("Segoe UI", 9), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w", pady=(2, 14))
 
-    tk.Label(
-        frame,
-        text=(
-            "Nhập mã ghép đôi 8 ký tự do phụ huynh tạo trên Dashboard (có hiệu lực 10 phút).\n"
-            "KidGuard luôn chạy minh bạch — không ẩn tiến trình và không đọc nội dung cá nhân."
-        ),
-        font=("Segoe UI", 9),
-        fg=PALETTE["muted"],
-        bg=PALETTE["bg"],
-        justify="left",
-        wraplength=420,
-    ).pack(anchor="w", pady=(6, 14))
-
-    tk.Label(frame, text="Mã ghép đôi (8 ký tự):", font=("Segoe UI", 10, "bold"), bg=PALETTE["bg"], fg=PALETTE["text"]).pack(anchor="w")
+    tk.Label(frame, text="Mã ghép đôi", font=("Segoe UI", 9, "bold"), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w")
     code_var = tk.StringVar()
-    code_entry = ttk.Entry(frame, textvariable=code_var, font=("Consolas", 14, "bold"))
-    code_entry.pack(fill="x", pady=(4, 12))
+    code_entry = tk.Entry(
+        frame,
+        textvariable=code_var,
+        font=("Consolas", 15, "bold"),
+        bg=PALETTE["input_bg"],
+        fg=PALETTE["primary"],
+        insertbackground=PALETTE["text"],
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground=PALETTE["border"],
+        highlightcolor=PALETTE["primary"],
+    )
+    code_entry.pack(fill="x", ipady=6, pady=(4, 10))
     code_entry.focus_set()
 
-    tk.Label(frame, text="Tên thiết bị:", font=("Segoe UI", 10, "bold"), bg=PALETTE["bg"], fg=PALETTE["text"]).pack(anchor="w")
+    tk.Label(frame, text="Tên máy", font=("Segoe UI", 9, "bold"), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w")
     name_var = tk.StringVar(value=socket.gethostname() or "Windows PC")
-    ttk.Entry(frame, textvariable=name_var, font=("Segoe UI", 10)).pack(fill="x", pady=(4, 12))
+    tk.Entry(
+        frame,
+        textvariable=name_var,
+        font=("Segoe UI", 10),
+        bg=PALETTE["input_bg"],
+        fg=PALETTE["text"],
+        insertbackground=PALETTE["text"],
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground=PALETTE["border"],
+    ).pack(fill="x", ipady=5, pady=(4, 8))
 
     status_var = tk.StringVar(value="")
-    status_lbl = tk.Label(frame, textvariable=status_var, font=("Segoe UI", 9), fg=PALETTE["danger"], bg=PALETTE["bg"], wraplength=420, justify="left")
-    status_lbl.pack(anchor="w", pady=(0, 8))
+    tk.Label(frame, textvariable=status_var, font=("Segoe UI", 9), fg=PALETTE["danger"], bg=PALETTE["bg"], wraplength=350, justify="left").pack(anchor="w")
 
     def _submit() -> None:
         code = code_var.get().strip().upper()
         dev_name = name_var.get().strip() or "Windows PC"
         if len(code) != 8:
-            status_var.set("Mã ghép đôi phải gồm đúng 8 ký tự (chữ in hoa và số).")
+            status_var.set("Mã phải đủ 8 ký tự.")
             return
         try:
             res = ipc_client.enroll(code, device_name=dev_name)
         except IPCClientError as exc:
-            status_var.set(f"Ghép đôi thất bại: {exc}")
+            status_var.set(str(exc))
             return
-        messagebox.showinfo(
-            "KidGuard — Ghép đôi thành công",
-            f"Thiết bị '{res.get('device_name', dev_name)}' đã kết nối thành công!\n"
-            f"Mã thiết bị: {res.get('device_id', '')}",
-            parent=win,
-        )
+        messagebox.showinfo("KidGuard", f"Đã ghép đôi: {res.get('device_name', dev_name)}", parent=win)
         if on_enrolled is not None:
             on_enrolled(res)
         win.destroy()
 
     btns = tk.Frame(frame, bg=PALETTE["bg"])
-    btns.pack(fill="x", pady=(6, 0))
-    ttk.Button(btns, text="Hủy", command=win.destroy).pack(side="right", padx=(8, 0))
-    ttk.Button(btns, text="Xác nhận ghép đôi", command=_submit).pack(side="right")
+    btns.pack(fill="x", side="bottom", pady=(8, 0))
+    _styled_button(btns, "Hủy", win.destroy).pack(side="right", padx=(8, 0))
+    _styled_button(btns, "Kết nối", _submit, tone="primary").pack(side="right")
     win.bind("<Return>", lambda _e: _submit())
     return win
 
@@ -153,82 +208,52 @@ def show_time_status_dialog(
     on_request_extra_time: Callable[[], None] | None = None,
     on_open_transparency: Callable[[], None] | None = None,
 ) -> Any:
-    """[D1.2] Hiển thị đồng hồ thời gian còn lại, khung giờ cho phép hôm nay & ngân sách nhóm app."""
+    """[D1.2] Đồng hồ thời gian còn lại & khung giờ hôm nay."""
     tk, ttk, _ = _import_tk()
-    win = _make_toplevel(master, "Thời gian sử dụng hôm nay", 480, 430)
+    win = _make_toplevel(master, "Thời gian", 420, 360)
 
     tinfo = status.get("time") or {}
     remaining = float(tinfo.get("remaining_sec") or 0)
     used = float(tinfo.get("used_sec") or 0)
     limit = max(1.0, float(tinfo.get("limit_sec") or 5400))
-    bonus = float(tinfo.get("bonus_sec") or 0)
     windows = tinfo.get("today_allowed_windows") or ["07:00 - 21:00"]
     locked = bool(tinfo.get("locked"))
     in_grace = bool(tinfo.get("in_grace_period"))
     app_groups = tinfo.get("app_groups") or {}
 
-    frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
 
-    state_color = PALETTE["danger"] if locked else (PALETTE["warning"] if in_grace else PALETTE["success"])
-    state_text = (
-        f"Đang tạm khóa: {tinfo.get('lock_reason') or 'Ngoài khung giờ / hết hạn mức'}"
-        if locked
-        else (
-            f"Đang trong thời gian ân hạn ({int(round(float(tinfo.get('grace_remaining_sec') or 0)))}s)"
-            if in_grace
-            else "Đang trong khung giờ được phép sử dụng"
-        )
-    )
+    color = PALETTE["danger"] if locked else (PALETTE["warning"] if in_grace else PALETTE["success"])
 
     card = tk.Frame(frame, bg=PALETTE["card"], highlightbackground=PALETTE["border"], highlightthickness=1, padx=16, pady=14)
     card.pack(fill="x")
-
-    tk.Label(card, text="Thời gian sử dụng còn lại hôm nay", font=("Segoe UI", 10), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
-    tk.Label(card, text=format_duration_vi(remaining), font=("Segoe UI", 24, "bold"), fg=state_color, bg=PALETTE["card"]).pack(anchor="w", pady=(2, 6))
+    tk.Label(card, text="Còn lại hôm nay", font=("Segoe UI", 9, "bold"), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
+    tk.Label(card, text=format_duration_vi(remaining), font=("Segoe UI", 24, "bold"), fg=color, bg=PALETTE["card"]).pack(anchor="w", pady=(2, 6))
 
     pct = min(100.0, max(0.0, (used / limit) * 100.0))
-    pb = ttk.Progressbar(card, orient="horizontal", mode="determinate", value=pct)
-    pb.pack(fill="x", pady=(0, 6))
+    ttk.Progressbar(card, orient="horizontal", mode="determinate", value=pct).pack(fill="x", pady=(0, 6))
+    tk.Label(card, text=f"{format_duration_vi(used)} / {format_duration_vi(limit)}", font=("Segoe UI", 9), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
 
-    bonus_note = f" (gồm +{format_duration_vi(bonus)} phụ huynh thưởng)" if bonus > 0 else ""
-    tk.Label(
-        card,
-        text=f"Đã dùng: {format_duration_vi(used)} / {format_duration_vi(limit)}{bonus_note}",
-        font=("Segoe UI", 9),
-        fg=PALETTE["muted"],
-        bg=PALETTE["card"],
-    ).pack(anchor="w")
-    tk.Label(card, text=state_text, font=("Segoe UI", 9, "bold"), fg=state_color, bg=PALETTE["card"], wraplength=400, justify="left").pack(anchor="w", pady=(6, 0))
-
-    sched_frame = tk.Frame(frame, bg=PALETTE["card"], highlightbackground=PALETTE["border"], highlightthickness=1, padx=16, pady=12)
-    sched_frame.pack(fill="x", pady=(12, 0))
-    tk.Label(sched_frame, text="Khung giờ cho phép hôm nay (Lịch 7×48):", font=("Segoe UI", 10, "bold"), fg=PALETTE["text"], bg=PALETTE["card"]).pack(anchor="w")
-    windows_txt = ", ".join(windows) if windows else "Hôm nay không có khung giờ mở."
-    tk.Label(sched_frame, text=windows_txt, font=("Segoe UI", 10), fg=PALETTE["primary_dark"], bg=PALETTE["card"], wraplength=400, justify="left").pack(anchor="w", pady=(4, 0))
+    sched = tk.Frame(frame, bg=PALETTE["card"], highlightbackground=PALETTE["border"], highlightthickness=1, padx=16, pady=10)
+    sched.pack(fill="x", pady=(10, 0))
+    tk.Label(sched, text="Khung giờ hôm nay", font=("Segoe UI", 9, "bold"), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
+    tk.Label(sched, text=", ".join(windows) if windows else "Đang khóa", font=("Segoe UI", 10, "bold"), fg=PALETTE["primary"], bg=PALETTE["card"]).pack(anchor="w", pady=(3, 0))
 
     if app_groups:
-        grp_frame = tk.Frame(frame, bg=PALETTE["card"], highlightbackground=PALETTE["border"], highlightthickness=1, padx=16, pady=10)
-        grp_frame.pack(fill="x", pady=(10, 0))
-        tk.Label(grp_frame, text="Ngân sách theo nhóm ứng dụng:", font=("Segoe UI", 9, "bold"), fg=PALETTE["text"], bg=PALETTE["card"]).pack(anchor="w")
-        for grp_name, info in list(app_groups.items())[:4]:
-            g_used = format_duration_vi(info.get("used_sec"))
-            g_lim = "Không giới hạn" if info.get("unlimited") else format_duration_vi(info.get("limit_sec"))
-            tk.Label(
-                grp_frame,
-                text=f"• {grp_name}: đã dùng {g_used} / {g_lim}",
-                font=("Segoe UI", 9),
-                fg=PALETTE["danger"] if info.get("exceeded") else PALETTE["muted"],
-                bg=PALETTE["card"],
-            ).pack(anchor="w")
+        gbox = tk.Frame(frame, bg=PALETTE["card"], highlightbackground=PALETTE["border"], highlightthickness=1, padx=16, pady=8)
+        gbox.pack(fill="x", pady=(10, 0))
+        for gname, info in list(app_groups.items())[:3]:
+            glim = "∞" if info.get("unlimited") else format_duration_vi(info.get("limit_sec"))
+            tk.Label(gbox, text=f"{gname}: {format_duration_vi(info.get('used_sec'))} / {glim}", font=("Segoe UI", 9), fg=PALETTE["text"], bg=PALETTE["card"]).pack(anchor="w")
 
     btns = tk.Frame(frame, bg=PALETTE["bg"])
-    btns.pack(fill="x", side="bottom", pady=(14, 0))
+    btns.pack(fill="x", side="bottom", pady=(12, 0))
     if on_request_extra_time is not None:
-        ttk.Button(btns, text="Xin thêm giờ", command=lambda: (win.destroy(), on_request_extra_time())).pack(side="left")
+        _styled_button(btns, "Xin thêm giờ", lambda: (win.destroy(), on_request_extra_time()), tone="primary").pack(side="left")
     if on_open_transparency is not None:
-        ttk.Button(btns, text="Hôm nay em đã dùng gì", command=lambda: (win.destroy(), on_open_transparency())).pack(side="left", padx=(8, 0))
-    ttk.Button(btns, text="Đóng", command=win.destroy).pack(side="right")
+        _styled_button(btns, "Hôm nay", lambda: (win.destroy(), on_open_transparency())).pack(side="left", padx=(8, 0))
+    _styled_button(btns, "Đóng", win.destroy).pack(side="right")
     return win
 
 
@@ -238,38 +263,23 @@ def show_quota_warning_dialog(
     *,
     on_request_extra_time: Callable[[], None] | None = None,
 ) -> Any:
-    """[D1.2] Hộp thoại cảnh báo thân thiện tại các mốc 10, 5 và 1 phút."""
-    tk, ttk, _ = _import_tk()
+    """[D1.2] Cảnh báo các mốc 10 / 5 / 1 phút."""
+    tk, _, _ = _import_tk()
     mins = notif.get("minutes_remaining")
-    title = f"Còn {mins} phút sử dụng" if mins is not None else "Nhắc nhở thời gian"
-    win = _make_toplevel(master, title, 430, 230)
+    title = f"Còn {mins} phút" if mins is not None else "Sắp hết giờ"
+    win = _make_toplevel(master, title, 370, 190)
 
-    frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
-
-    tk.Label(frame, text=f"⏰ {title}", font=("Segoe UI", 14, "bold"), fg=PALETTE["warning"], bg=PALETTE["bg"]).pack(anchor="w")
-    tk.Label(
-        frame,
-        text=str(notif.get("reason") or "Em hãy lưu lại bài tập đang làm trước khi hết giờ nhé!"),
-        font=("Segoe UI", 10),
-        fg=PALETTE["text"],
-        bg=PALETTE["bg"],
-        wraplength=380,
-        justify="left",
-    ).pack(anchor="w", pady=(10, 8))
-    tk.Label(
-        frame,
-        text=f"Người đặt quy tắc: {notif.get('rule_author') or 'Phụ huynh'}",
-        font=("Segoe UI", 9),
-        fg=PALETTE["muted"],
-        bg=PALETTE["bg"],
-    ).pack(anchor="w")
+    tk.Label(frame, text=f"⏰ {title}", font=("Segoe UI", 15, "bold"), fg=PALETTE["warning"], bg=PALETTE["bg"]).pack(anchor="w")
+    tk.Label(frame, text="Hãy lưu bài học trước khi hết giờ.", font=("Segoe UI", 10), fg=PALETTE["text"], bg=PALETTE["bg"]).pack(anchor="w", pady=(8, 4))
+    tk.Label(frame, text=f"Luật: {notif.get('rule_author') or 'Phụ huynh'}", font=("Segoe UI", 9), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w")
 
     btns = tk.Frame(frame, bg=PALETTE["bg"])
-    btns.pack(fill="x", side="bottom", pady=(14, 0))
+    btns.pack(fill="x", side="bottom", pady=(10, 0))
     if on_request_extra_time is not None:
-        ttk.Button(btns, text="Xin thêm giờ", command=lambda: (win.destroy(), on_request_extra_time())).pack(side="left")
-    ttk.Button(btns, text="Em đã hiểu", command=win.destroy).pack(side="right")
+        _styled_button(btns, "Xin thêm giờ", lambda: (win.destroy(), on_request_extra_time()), tone="primary").pack(side="left")
+    _styled_button(btns, "Đóng", win.destroy).pack(side="right")
     return win
 
 
@@ -280,52 +290,37 @@ def show_grace_period_dialog(
     rule_author: str = "Phụ huynh",
     on_request_extra_time: Callable[[], None] | None = None,
 ) -> Any:
-    """[D1.2] Hộp thoại đếm ngược khoảng ân hạn 60 giây để trẻ kịp lưu bài (F1, NT6)."""
+    """[D1.2] Đếm ngược ân hạn 60 giây."""
     tk, ttk, _ = _import_tk()
-    win = _make_toplevel(master, "Ân hạn lưu bài (60 giây)", 460, 290)
+    win = _make_toplevel(master, "Ân hạn 60 giây", 400, 230)
 
-    frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
-
-    tk.Label(frame, text="⏳ Đã hết thời gian hôm nay — Hãy lưu bài ngay!", font=("Segoe UI", 13, "bold"), fg=PALETTE["danger"], bg=PALETTE["bg"]).pack(anchor="w")
+    tk.Label(frame, text="⏳ Lưu bài ngay", font=("Segoe UI", 14, "bold"), fg=PALETTE["danger"], bg=PALETTE["bg"]).pack(anchor="w")
     remaining = {"sec": max(1, int(grace_seconds))}
-    countdown_var = tk.StringVar(value=f"Còn {remaining['sec']} giây trước khi khóa màn hình")
-    tk.Label(frame, textvariable=countdown_var, font=("Segoe UI", 16, "bold"), fg=PALETTE["warning"], bg=PALETTE["bg"]).pack(anchor="w", pady=(10, 6))
-
+    cd_var = tk.StringVar(value=f"Khóa sau {remaining['sec']}s")
+    tk.Label(frame, textvariable=cd_var, font=("Segoe UI", 18, "bold"), fg=PALETTE["warning"], bg=PALETTE["bg"]).pack(anchor="w", pady=(6, 6))
     pb = ttk.Progressbar(frame, orient="horizontal", mode="determinate", maximum=max(1, int(grace_seconds)), value=remaining["sec"])
-    pb.pack(fill="x", pady=(0, 10))
-
-    tk.Label(
-        frame,
-        text=(
-            f"Người đặt quy tắc: {rule_author}\n"
-            "Lưu ý an toàn (NT6): Việc khóa màn hình không bao giờ chặn các chức năng "
-            "hoặc cuộc gọi khẩn cấp của hệ điều hành."
-        ),
-        font=("Segoe UI", 9),
-        fg=PALETTE["muted"],
-        bg=PALETTE["bg"],
-        wraplength=410,
-        justify="left",
-    ).pack(anchor="w")
+    pb.pack(fill="x", pady=(0, 8))
+    tk.Label(frame, text=f"Người đặt luật: {rule_author}", font=("Segoe UI", 9), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w")
 
     def _tick() -> None:
         if not win.winfo_exists():
             return
         remaining["sec"] -= 1
         if remaining["sec"] <= 0:
-            countdown_var.set("Đang khóa phiên sử dụng...")
+            cd_var.set("Đang khóa...")
             pb["value"] = 0
             return
-        countdown_var.set(f"Còn {remaining['sec']} giây trước khi khóa màn hình")
+        cd_var.set(f"Khóa sau {remaining['sec']}s")
         pb["value"] = remaining["sec"]
         win.after(1000, _tick)
 
     btns = tk.Frame(frame, bg=PALETTE["bg"])
-    btns.pack(fill="x", side="bottom", pady=(12, 0))
+    btns.pack(fill="x", side="bottom", pady=(10, 0))
     if on_request_extra_time is not None:
-        ttk.Button(btns, text="Xin thêm giờ ngay", command=lambda: on_request_extra_time()).pack(side="left")
-    ttk.Button(btns, text="Ẩn cửa sổ", command=win.destroy).pack(side="right")
+        _styled_button(btns, "Xin thêm giờ", on_request_extra_time, tone="primary").pack(side="left")
+    _styled_button(btns, "Ẩn", win.destroy).pack(side="right")
     win.after(1000, _tick)
     return win
 
@@ -336,60 +331,65 @@ def show_extra_time_request_dialog(
     *,
     on_submitted: Callable[[dict[str, Any]], None] | None = None,
 ) -> Any:
-    """[D1.3] Hộp thoại gửi yêu cầu 'Xin thêm giờ' tới phụ huynh (NT3)."""
-    tk, ttk, messagebox = _import_tk()
-    win = _make_toplevel(master, "Xin thêm giờ", 450, 340)
+    """[D1.3] Hộp thoại 'Xin thêm giờ'."""
+    tk, _, messagebox = _import_tk()
+    win = _make_toplevel(master, "Xin thêm giờ", 400, 290)
 
-    frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
+    tk.Label(frame, text="Xin thêm giờ", font=("Segoe UI", 14, "bold"), fg=PALETTE["text"], bg=PALETTE["bg"]).pack(anchor="w", pady=(0, 10))
 
-    tk.Label(frame, text="🙋 Xin thêm thời gian sử dụng", font=("Segoe UI", 13, "bold"), fg=PALETTE["primary_dark"], bg=PALETTE["bg"]).pack(anchor="w")
-    tk.Label(
-        frame,
-        text="Yêu cầu sẽ được gửi tới Dashboard của phụ huynh. Em sẽ nhận thông báo ngay khi phụ huynh phản hồi.",
-        font=("Segoe UI", 9),
-        fg=PALETTE["muted"],
-        bg=PALETTE["bg"],
-        wraplength=400,
-        justify="left",
-    ).pack(anchor="w", pady=(6, 12))
-
-    tk.Label(frame, text="Số phút muốn xin thêm:", font=("Segoe UI", 10, "bold"), bg=PALETTE["bg"], fg=PALETTE["text"]).pack(anchor="w")
     mins_var = tk.IntVar(value=15)
     opts = tk.Frame(frame, bg=PALETTE["bg"])
-    opts.pack(anchor="w", pady=(4, 12))
+    opts.pack(anchor="w", pady=(0, 10))
     for m in (15, 30, 45, 60):
-        ttk.Radiobutton(opts, text=f"+{m} phút", value=m, variable=mins_var).pack(side="left", padx=(0, 12))
+        tk.Radiobutton(
+            opts,
+            text=f"+{m}p",
+            value=m,
+            variable=mins_var,
+            bg=PALETTE["bg"],
+            fg=PALETTE["text"],
+            selectcolor=PALETTE["card"],
+            activebackground=PALETTE["bg"],
+            activeforeground=PALETTE["primary"],
+            font=("Segoe UI", 10, "bold"),
+        ).pack(side="left", padx=(0, 10))
 
-    tk.Label(frame, text="Lý do (ví dụ: Em cần làm nốt bài tập Toán):", font=("Segoe UI", 10, "bold"), bg=PALETTE["bg"], fg=PALETTE["text"]).pack(anchor="w")
-    reason_text = tk.Text(frame, height=4, font=("Segoe UI", 10), wrap="word")
+    tk.Label(frame, text="Lý do", font=("Segoe UI", 9, "bold"), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w")
+    reason_text = tk.Text(
+        frame,
+        height=4,
+        font=("Segoe UI", 10),
+        bg=PALETTE["input_bg"],
+        fg=PALETTE["text"],
+        insertbackground=PALETTE["text"],
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground=PALETTE["border"],
+        wrap="word",
+    )
     reason_text.pack(fill="x", pady=(4, 12))
 
     def _submit() -> None:
-        reason = reason_text.get("1.0", "end").strip()
         try:
             res = ipc_client.submit_request(
                 "extra_time",
                 requested_minutes=int(mins_var.get()),
-                reason=reason,
+                reason=reason_text.get("1.0", "end").strip(),
             )
         except IPCClientError as exc:
-            messagebox.showerror("KidGuard — Không gửi được yêu cầu", str(exc), parent=win)
+            messagebox.showerror("KidGuard", str(exc), parent=win)
             return
-        msg = (
-            "Đang mất mạng — yêu cầu đã được lưu tạm và sẽ gửi khi có kết nối."
-            if res.get("status") == "queued_offline"
-            else "Đã gửi yêu cầu xin thêm giờ tới phụ huynh! Hãy chờ phản hồi nhé."
-        )
-        messagebox.showinfo("KidGuard — Đã gửi yêu cầu", msg, parent=win)
+        messagebox.showinfo("KidGuard", "Đã gửi yêu cầu.", parent=win)
         if on_submitted is not None:
             on_submitted(res)
         win.destroy()
 
     btns = tk.Frame(frame, bg=PALETTE["bg"])
     btns.pack(fill="x", side="bottom")
-    ttk.Button(btns, text="Hủy", command=win.destroy).pack(side="right", padx=(8, 0))
-    ttk.Button(btns, text="Gửi yêu cầu", command=_submit).pack(side="right")
+    _styled_button(btns, "Hủy", win.destroy).pack(side="right", padx=(8, 0))
+    _styled_button(btns, "Gửi", _submit, tone="primary").pack(side="right")
     return win
 
 
@@ -400,63 +400,68 @@ def show_false_positive_dialog(
     initial_subject: str = "",
     on_submitted: Callable[[dict[str, Any]], None] | None = None,
 ) -> Any:
-    """[D1.3] Hộp thoại gửi yêu cầu 'Con nghĩ trang này bị chặn nhầm' (NT3)."""
-    tk, ttk, messagebox = _import_tk()
-    win = _make_toplevel(master, "Con nghĩ trang này bị chặn nhầm", 460, 355)
+    """[D1.3] Hộp thoại 'Con nghĩ trang này bị chặn nhầm'."""
+    tk, _, messagebox = _import_tk()
+    win = _make_toplevel(master, "Báo chặn nhầm", 410, 300)
 
-    frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
+    tk.Label(frame, text="Con nghĩ trang này bị chặn nhầm", font=("Segoe UI", 13, "bold"), fg=PALETTE["text"], bg=PALETTE["bg"]).pack(anchor="w", pady=(0, 10))
 
-    tk.Label(frame, text="📢 Con nghĩ trang/ứng dụng này bị chặn nhầm", font=("Segoe UI", 13, "bold"), fg=PALETTE["primary_dark"], bg=PALETTE["bg"]).pack(anchor="w")
-    tk.Label(
-        frame,
-        text="Chỉ nhập tên miền (ví dụ: wikipedia.org) hoặc tên ứng dụng (ví dụ: scratch.exe) — không cần dán đường link dài (NT2).",
-        font=("Segoe UI", 9),
-        fg=PALETTE["muted"],
-        bg=PALETTE["bg"],
-        wraplength=410,
-        justify="left",
-    ).pack(anchor="w", pady=(6, 12))
-
-    tk.Label(frame, text="Tên miền hoặc tên ứng dụng:", font=("Segoe UI", 10, "bold"), bg=PALETTE["bg"], fg=PALETTE["text"]).pack(anchor="w")
+    tk.Label(frame, text="Tên miền / Ứng dụng", font=("Segoe UI", 9, "bold"), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w")
     subj_var = tk.StringVar(value=initial_subject)
-    subj_entry = ttk.Entry(frame, textvariable=subj_var, font=("Segoe UI", 10))
-    subj_entry.pack(fill="x", pady=(4, 12))
+    subj_entry = tk.Entry(
+        frame,
+        textvariable=subj_var,
+        font=("Segoe UI", 10),
+        bg=PALETTE["input_bg"],
+        fg=PALETTE["text"],
+        insertbackground=PALETTE["text"],
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground=PALETTE["border"],
+    )
+    subj_entry.pack(fill="x", ipady=5, pady=(4, 10))
     subj_entry.focus_set()
 
-    tk.Label(frame, text="Giải thích cho phụ huynh:", font=("Segoe UI", 10, "bold"), bg=PALETTE["bg"], fg=PALETTE["text"]).pack(anchor="w")
-    reason_text = tk.Text(frame, height=4, font=("Segoe UI", 10), wrap="word")
-    reason_text.pack(fill="x", pady=(4, 12))
+    tk.Label(frame, text="Lý do", font=("Segoe UI", 9, "bold"), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w")
+    reason_text = tk.Text(
+        frame,
+        height=3,
+        font=("Segoe UI", 10),
+        bg=PALETTE["input_bg"],
+        fg=PALETTE["text"],
+        insertbackground=PALETTE["text"],
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground=PALETTE["border"],
+        wrap="word",
+    )
+    reason_text.pack(fill="x", pady=(4, 10))
 
     def _submit() -> None:
         subject = subj_var.get().strip()
-        reason = reason_text.get("1.0", "end").strip()
         if not subject:
-            messagebox.showwarning("KidGuard", "Em hãy nhập tên miền hoặc tên ứng dụng bị chặn nhầm.", parent=win)
+            messagebox.showwarning("KidGuard", "Nhập tên miền hoặc ứng dụng.", parent=win)
             return
         try:
             res = ipc_client.submit_request(
                 "false_positive",
                 subject=subject,
-                reason=reason,
+                reason=reason_text.get("1.0", "end").strip(),
             )
         except IPCClientError as exc:
-            messagebox.showerror("KidGuard — Không gửi được yêu cầu", str(exc), parent=win)
+            messagebox.showerror("KidGuard", str(exc), parent=win)
             return
-        msg = (
-            "Đang mất mạng — yêu cầu đã được lưu tạm."
-            if res.get("status") == "queued_offline"
-            else f"Đã gửi báo chặn nhầm cho '{subject}' tới phụ huynh!"
-        )
-        messagebox.showinfo("KidGuard — Đã gửi yêu cầu", msg, parent=win)
+        messagebox.showinfo("KidGuard", "Đã gửi yêu cầu.", parent=win)
         if on_submitted is not None:
             on_submitted(res)
         win.destroy()
 
     btns = tk.Frame(frame, bg=PALETTE["bg"])
     btns.pack(fill="x", side="bottom")
-    ttk.Button(btns, text="Hủy", command=win.destroy).pack(side="right", padx=(8, 0))
-    ttk.Button(btns, text="Gửi tới phụ huynh", command=_submit).pack(side="right")
+    _styled_button(btns, "Hủy", win.destroy).pack(side="right", padx=(8, 0))
+    _styled_button(btns, "Gửi", _submit, tone="primary").pack(side="right")
     return win
 
 
@@ -466,82 +471,57 @@ def show_block_explanation_dialog(
     *,
     on_report_false_positive: Callable[[str], None] | None = None,
 ) -> Any:
-    """[D1.4] Pop-up giải thích minh bạch mỗi khi ứng dụng hoặc trang web bị chặn (NT4)."""
-    tk, ttk, _ = _import_tk()
+    """[D1.4] Pop-up giải thích khi ứng dụng hoặc trang web bị chặn."""
+    tk, _, _ = _import_tk()
     is_app = str(notif.get("type") or "") == "blocked_app"
-    subject = str(notif.get("second_level_domain") or notif.get("domain") or notif.get("subject") or "Nội dung").strip()
-    reason = str(notif.get("reason") or "Mục này đang nằm trong danh sách giới hạn.").strip()
+    subject = str(notif.get("second_level_domain") or notif.get("domain") or notif.get("subject") or "").strip()
+    reason = str(notif.get("reason") or "Đang bị chặn theo chính sách.").strip()
     rule_author = str(notif.get("rule_author") or "Phụ huynh").strip() or "Phụ huynh"
 
-    heading = "Ứng dụng tạm thời bị chặn" if is_app else "Trang web tạm thời bị chặn"
-    win = _make_toplevel(master, heading, 470, 315)
-
-    frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
+    win = _make_toplevel(master, "Đã chặn", 420, 265)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
 
+    heading = "Ứng dụng bị chặn" if is_app else "Trang web bị chặn"
     tk.Label(frame, text=f"🛡️ {heading}", font=("Segoe UI", 14, "bold"), fg=PALETTE["danger"], bg=PALETTE["bg"]).pack(anchor="w")
 
     box = tk.Frame(frame, bg=PALETTE["card"], highlightbackground=PALETTE["border"], highlightthickness=1, padx=14, pady=12)
-    box.pack(fill="x", pady=(12, 12))
-
-    label_kind = "Ứng dụng:" if is_app else "Trang web:"
-    tk.Label(box, text=f"{label_kind} {subject}", font=("Segoe UI", 11, "bold"), fg=PALETTE["text"], bg=PALETTE["card"]).pack(anchor="w")
-    tk.Label(box, text=f"Lý do: {reason}", font=("Segoe UI", 10), fg=PALETTE["text"], bg=PALETTE["card"], wraplength=395, justify="left").pack(anchor="w", pady=(6, 6))
-    tk.Label(box, text=f"Người đặt quy tắc: {rule_author}", font=("Segoe UI", 9, "bold"), fg=PALETTE["primary_dark"], bg=PALETTE["card"]).pack(anchor="w")
-
-    tk.Label(
-        frame,
-        text="Nếu em nghĩ đây là trang học tập hoặc bị chặn nhầm, em có thể gửi yêu cầu để phụ huynh xem lại.",
-        font=("Segoe UI", 9),
-        fg=PALETTE["muted"],
-        bg=PALETTE["bg"],
-        wraplength=420,
-        justify="left",
-    ).pack(anchor="w")
+    box.pack(fill="x", pady=(10, 12))
+    tk.Label(box, text=subject, font=("Segoe UI", 12, "bold"), fg=PALETTE["text"], bg=PALETTE["card"]).pack(anchor="w")
+    tk.Label(box, text=reason, font=("Segoe UI", 9), fg=PALETTE["muted"], bg=PALETTE["card"], wraplength=355, justify="left").pack(anchor="w", pady=(4, 6))
+    tk.Label(box, text=f"Người đặt luật: {rule_author}", font=("Segoe UI", 9, "bold"), fg=PALETTE["primary"], bg=PALETTE["card"]).pack(anchor="w")
 
     btns = tk.Frame(frame, bg=PALETTE["bg"])
-    btns.pack(fill="x", side="bottom", pady=(10, 0))
+    btns.pack(fill="x", side="bottom")
     if on_report_false_positive is not None:
-        ttk.Button(
+        _styled_button(
             btns,
-            text="Con nghĩ trang này bị chặn nhầm",
-            command=lambda: (win.destroy(), on_report_false_positive(subject)),
+            "Con nghĩ trang này bị chặn nhầm",
+            lambda: (win.destroy(), on_report_false_positive(subject)),
+            tone="primary",
         ).pack(side="left")
-    ttk.Button(btns, text="Đã hiểu", command=win.destroy).pack(side="right")
+    _styled_button(btns, "Đóng", win.destroy).pack(side="right")
     return win
 
 
 def show_request_feedback_dialog(master: Any, req_item: dict[str, Any]) -> Any:
-    """[D1.3] Hiển thị thông báo phản hồi khi phụ huynh duyệt hoặc từ chối yêu cầu NT3."""
-    tk, ttk, _ = _import_tk()
+    """[D1.3] Thông báo phản hồi từ phụ huynh."""
+    tk, _, _ = _import_tk()
     approved = str(req_item.get("status") or "") == "approved"
     req_type = str(req_item.get("request_type") or "")
-    type_label = "Xin thêm giờ" if req_type == "extra_time" else f"Báo chặn nhầm ({req_item.get('subject') or ''})"
-    title = "Phụ huynh đã duyệt yêu cầu!" if approved else "Phụ huynh chưa duyệt yêu cầu"
+    label = f"+{req_item.get('requested_minutes') or 15} phút" if req_type == "extra_time" else str(req_item.get("subject") or "")
+    title = "Đã duyệt" if approved else "Đã từ chối"
     color = PALETTE["success"] if approved else PALETTE["warning"]
 
-    win = _make_toplevel(master, title, 440, 250)
-    frame = tk.Frame(win, bg=PALETTE["bg"], padx=22, pady=18)
+    win = _make_toplevel(master, title, 380, 200)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
 
-    icon = "✅" if approved else "💬"
-    tk.Label(frame, text=f"{icon} {title}", font=("Segoe UI", 13, "bold"), fg=color, bg=PALETTE["bg"]).pack(anchor="w")
-    tk.Label(frame, text=f"Yêu cầu: {type_label}", font=("Segoe UI", 10, "bold"), fg=PALETTE["text"], bg=PALETTE["bg"]).pack(anchor="w", pady=(10, 4))
+    tk.Label(frame, text=f"{'✅' if approved else '✕'} {title} · {label}", font=("Segoe UI", 13, "bold"), fg=color, bg=PALETTE["bg"]).pack(anchor="w")
+    note = str(req_item.get("parent_note") or "").strip() or "Phụ huynh đã phản hồi."
+    tk.Label(frame, text=note, font=("Segoe UI", 10), fg=PALETTE["text"], bg=PALETTE["bg"], wraplength=330, justify="left").pack(anchor="w", pady=(10, 12))
 
-    note = str(req_item.get("parent_note") or "").strip() or (
-        "Yêu cầu của em đã được áp dụng." if approved else "Phụ huynh đã xem xét yêu cầu của em."
-    )
-    tk.Label(
-        frame,
-        text=f"Phản hồi của phụ huynh: {note}",
-        font=("Segoe UI", 10),
-        fg=PALETTE["muted"],
-        bg=PALETTE["bg"],
-        wraplength=390,
-        justify="left",
-    ).pack(anchor="w", pady=(4, 12))
-
-    btn_row = tk.Frame(frame, bg=PALETTE["bg"])
-    btn_row.pack(fill="x", side="bottom")
-    ttk.Button(btn_row, text="Đóng", command=win.destroy).pack(side="right")
+    btns = tk.Frame(frame, bg=PALETTE["bg"])
+    btns.pack(fill="x", side="bottom")
+    _styled_button(btns, "Đóng", win.destroy).pack(side="right")
     return win

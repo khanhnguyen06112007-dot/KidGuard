@@ -1,30 +1,34 @@
 {% extends "base.html" %}
-{% block body %}
-<main class="auth-wrapper">
+{% block auth_body %}
+<main class="auth-page">
   <section class="auth-card">
-    <h1>Đăng ký tài khoản Phụ huynh</h1>
-    <p class="subtitle">Quản lý nhiều trẻ và nhiều thiết bị Windows (mô hình 1 phụ huynh : n trẻ : m thiết bị).</p>
+    <div class="brand" style="padding: 0;">
+      <span class="brand-icon">🛡️</span>
+      <span>KidGuard</span>
+    </div>
+    <h1>Đăng ký</h1>
+    <p class="muted" style="margin: 0 0 1.2rem;">Tài khoản phụ huynh</p>
 
     <div id="register-alert" class="alert alert-danger" style="display: none;"></div>
 
     <form id="register-form" novalidate>
       <div class="form-group">
-        <label for="reg-name">Họ và tên phụ huynh (hiển thị làm người đặt luật NT4)</label>
-        <input id="reg-name" name="full_name" type="text" class="form-control" placeholder="Ví dụ: Bố Minh / Mẹ Lan" required />
+        <label for="reg-name">Tên hiển thị</label>
+        <input id="reg-name" name="full_name" type="text" class="form-control" placeholder="Bố Minh / Mẹ Lan" required />
       </div>
       <div class="form-group">
         <label for="reg-email">Email</label>
-        <input id="reg-email" name="email" type="email" class="form-control" placeholder="phuhuynh@example.com" required autocomplete="username" />
+        <input id="reg-email" name="email" type="email" class="form-control" placeholder="email@example.com" required autocomplete="username" />
       </div>
       <div class="form-group">
-        <label for="reg-password">Mật khẩu (bắt buộc tối thiểu 10 ký tự — Argon2id)</label>
+        <label for="reg-password">Mật khẩu (≥ 10 ký tự)</label>
         <input id="reg-password" name="password" type="password" class="form-control" minlength="10" required autocomplete="new-password" />
-        <small id="pwd-hint" class="muted">Độ dài hiện tại: 0 / 10 ký tự tối thiểu.</small>
+        <small id="pwd-hint" class="muted">0 / 10 ký tự</small>
       </div>
       <button id="register-submit" type="submit" class="btn btn-primary btn-block">Tạo tài khoản</button>
     </form>
 
-    <p class="muted" style="margin-top: 1rem; text-align: center;">
+    <p class="muted" style="margin: 1rem 0 0; text-align: center;">
       Đã có tài khoản? <a href="/login">Đăng nhập</a>
     </p>
   </section>
@@ -37,9 +41,7 @@ const pwdInput = document.getElementById("reg-password");
 const pwdHint = document.getElementById("pwd-hint");
 pwdInput.addEventListener("input", () => {
   const len = pwdInput.value.length;
-  pwdHint.textContent = len >= 10
-    ? `Độ dài hiện tại: ${len} ký tự (đạt chuẩn tối thiểu F5).`
-    : `Độ dài hiện tại: ${len} / 10 ký tự tối thiểu.`;
+  pwdHint.textContent = len >= 10 ? `${len} ký tự · Hợp lệ` : `${len} / 10 ký tự`;
 });
 
 document.getElementById("register-form").addEventListener("submit", async (e) => {
@@ -53,7 +55,7 @@ document.getElementById("register-form").addEventListener("submit", async (e) =>
   const password = pwdInput.value;
   if (password.length < 10) {
     alertBox.style.display = "block";
-    alertBox.textContent = "Mật khẩu phải có tối thiểu 10 ký tự theo tiêu chuẩn bảo mật F5.";
+    alertBox.textContent = "Mật khẩu cần ít nhất 10 ký tự.";
     return;
   }
 

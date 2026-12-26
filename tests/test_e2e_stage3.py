@@ -292,6 +292,12 @@ def test_d2_dashboard_ssr_auth_csrf_lockout_and_anti_idor(isolated_app) -> None:
     )
     assert clogin.status_code == 200
     ch = {"X-CSRF-Token": clogin.json()["csrf_token"]}
+    child_home = child_client.get("/dashboard")
+    assert child_home.status_code == 200
+    assert "child-chart-daily" in child_home.text
+    assert "Hôm nay em đã dùng gì" in child_home.text
+    assert "Tạo mã ghép 8 ký tự" not in child_home.text
+
     child_rep = child_client.get(f"/dashboard/children/{c1['id']}/reports")
     assert child_rep.status_code == 200
     assert "Xóa toàn bộ dữ liệu của con tôi" not in child_rep.text

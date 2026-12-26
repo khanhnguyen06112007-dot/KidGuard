@@ -1,11 +1,4 @@
-"""[D1.1–D1.5] Ứng dụng Khay hệ thống OGK-Agent — Tray UI (minh bạch NT1, NT3, NT4, NT5, F5).
-
-- Biểu tượng khay hệ thống luôn hiển thị (pystray + Pillow), có thông báo khởi động NT1.
-- Duy trì nhịp tim định kỳ (5 giây) gửi về Service qua IPC 127.0.0.1 kèm `tray_visible`,
-  `idle_sec` và `session_locked` (phục vụ đếm giờ chính xác dưới Session 0 và chống ẩn F5).
-- Nếu không thể hiển thị biểu tượng Tray UI, báo ngay `tray_visible=False` để Service chủ động dừng.
-- Tkinter chạy trên main thread, xử lý hàng đợi tác vụ UI an toàn từ các thread nền.
-"""
+"""[D1.1–D1.5] Ứng dụng Desktop & Khay hệ thống OGK-Agent — Tray UI (Sáng / Tối, dạng bảng điều khiển)."""
 
 from __future__ import annotations
 
@@ -16,7 +9,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Bảo đảm in tiếng Việt UTF-8 trên console Windows
 for _stream_name in ("stdout", "stderr"):
     _stream = getattr(sys, _stream_name, None)
     if _stream is not None and hasattr(_stream, "reconfigure"):
@@ -30,6 +22,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from agent.tray.dialogs import (
+    PALETTE,
+    _center_window,
+    get_theme_name,
     show_block_explanation_dialog,
     show_enrollment_dialog,
     show_extra_time_request_dialog,
@@ -38,6 +33,7 @@ from agent.tray.dialogs import (
     show_quota_warning_dialog,
     show_request_feedback_dialog,
     show_time_status_dialog,
+    toggle_theme_name,
 )
 from agent.tray.ipc_client import (
     IPCClient,
@@ -50,22 +46,20 @@ from agent.tray.transparency_ui import open_transparency_window
 logger = logging.getLogger("ogk_agent.tray")
 
 STATE_COLORS: dict[str, str] = {
-    "active": "#1E8E5A",    # Xanh lá: đang hoạt động minh bạch
-    "warning": "#D97706",   # Vàng cam: cảnh báo / ân hạn 60s
-    "locked": "#C83E3B",    # Đỏ: đang tạm khóa
-    "offline": "#64748B",   # Xám: mất kết nối IPC hoặc chưa ghép đôi
+    "active": "#10B981",
+    "warning": "#F59E0B",
+    "locked": "#EF4444",
+    "offline": "#64748B",
 }
 
 
 def create_tray_icon_image(state: str = "active", size: int = 64) -> Any:
-    """Vẽ biểu tượng khiên KidGuard bằng Pillow (không phụ thuộc file ảnh ngoài)."""
+    """Vẽ biểu tượng khiên KidGuard bằng Pillow."""
     from PIL import Image, ImageDraw
 
     color = STATE_COLORS.get(state, STATE_COLORS["active"])
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-
-    # Hình khiên thân thiện
     shield = [
         (size * 0.50, size * 0.06),
         (size * 0.88, size * 0.20),
@@ -75,8 +69,6 @@ def create_tray_icon_image(state: str = "active", size: int = 64) -> Any:
         (size * 0.12, size * 0.20),
     ]
     draw.polygon(shield, fill=color, outline="#FFFFFF")
-
-    # Dấu tích trắng ở giữa
     draw.line(
         [
             (size * 0.30, size * 0.50),
@@ -91,27 +83,27 @@ def create_tray_icon_image(state: str = "active", size: int = 64) -> Any:
 
 
 def compute_icon_state(status: dict[str, Any] | None) -> tuple[str, str]:
-    """Tính trạng thái màu icon và tooltip hiển thị trên khay hệ thống."""
+    """Tính màu icon và tooltip khay hệ thống."""
     if not status:
-        return "offline", "KidGuard — Đang chờ kết nối OGK-Agent Service"
+        return "offline", "KidGuard · Đang kết nối"
     if not status.get("paired"):
-        return "offline", "KidGuard — Chưa ghép đôi thiết bị (bấm để nhập mã 8 ký tự)"
+        return "offline", "KidGuard · Chưa ghép đôi"
 
     tinfo = status.get("time") or {}
     if tinfo.get("locked"):
-        return "locked", f"KidGuard — Tạm khóa ({tinfo.get('lock_reason') or 'hết giờ'})"
+        return "locked", "KidGuard · Đang khóa"
     if tinfo.get("in_grace_period"):
         sec = int(round(float(tinfo.get("grace_remaining_sec") or 0)))
-        return "warning", f"KidGuard — Ân hạn {sec} giây để lưu bài!"
+        return "warning", f"KidGuard · Ân hạn {sec}s"
 
     rem = float(tinfo.get("remaining_sec") or 0)
     if rem <= 600:
-        return "warning", f"KidGuard — Còn {format_duration_vi(rem)}"
-    return "active", f"KidGuard — Còn {format_duration_vi(rem)} (Minh bạch NT1)"
+        return "warning", f"KidGuard · Còn {format_duration_vi(rem)}"
+    return "active", f"KidGuard · Còn {format_duration_vi(rem)}"
 
 
 class KidGuardTrayApp:
-    """Ứng dụng khay hệ thống chạy trong phiên người dùng Windows."""
+    """Ứng dụng khay hệ thống & bảng điều khiển tối giản cho trẻ."""
 
     def __init__(
         self,
@@ -124,7 +116,6 @@ class KidGuardTrayApp:
         self.ipc_client = ipc_client or IPCClient()
         self.open_enroll_on_start = open_enroll_on_start
         self.open_transparency_on_start = open_transparency_on_start
-        # Trên Linux (đặc biệt Ubuntu GNOME Wayland) không có khay X11 chuẩn -> luôn hiện cửa sổ điều khiển
         self.show_panel_on_start = (
             bool(show_panel_on_start)
             if show_panel_on_start is not None
@@ -152,24 +143,24 @@ class KidGuardTrayApp:
     def _remaining_menu_label(self, _item: Any = None) -> str:
         st = self._latest_status
         if not st:
-            return "⏳ Đang kết nối dịch vụ OGK-Agent..."
+            return "Đang kết nối..."
         if not st.get("paired"):
-            return "🔗 Chưa ghép đôi thiết bị"
+            return "Chưa ghép đôi"
         tinfo = st.get("time") or {}
         if tinfo.get("locked"):
-            return "🔒 Phiên đang tạm khóa"
+            return "Đang tạm khóa"
         if tinfo.get("in_grace_period"):
             sec = int(round(float(tinfo.get("grace_remaining_sec") or 0)))
-            return f"⏳ Ân hạn lưu bài: còn {sec} giây"
-        return f"🕒 Còn lại hôm nay: {format_duration_vi(tinfo.get('remaining_sec'))}"
+            return f"Ân hạn: {sec}s"
+        return f"Còn lại: {format_duration_vi(tinfo.get('remaining_sec'))}"
 
     def _notify_balloon(self, title: str, message: str) -> None:
         if self._icon is None:
             return
         try:
             self._icon.notify(message, title)
-        except Exception as exc:
-            logger.debug("Không gửi được thông báo khay: %s", exc)
+        except Exception:
+            pass
 
     def _build_pystray_icon(self) -> Any:
         import pystray
@@ -177,19 +168,161 @@ class KidGuardTrayApp:
         menu = pystray.Menu(
             pystray.MenuItem(self._remaining_menu_label, lambda _i, _m: self._ui_queue.put(("open_time", None)), default=True),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("📊 Hôm nay em đã dùng gì (NT5)", lambda _i, _m: self._ui_queue.put(("open_transparency", None))),
-            pystray.MenuItem("🙋 Xin thêm giờ (NT3)", lambda _i, _m: self._ui_queue.put(("open_extra_time", None))),
-            pystray.MenuItem("📢 Con nghĩ trang này bị chặn nhầm (NT3)", lambda _i, _m: self._ui_queue.put(("open_false_positive", ""))),
+            pystray.MenuItem("Hôm nay em đã dùng gì", lambda _i, _m: self._ui_queue.put(("open_transparency", None))),
+            pystray.MenuItem("Xin thêm giờ", lambda _i, _m: self._ui_queue.put(("open_extra_time", None))),
+            pystray.MenuItem("Con nghĩ trang này bị chặn nhầm", lambda _i, _m: self._ui_queue.put(("open_false_positive", ""))),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("🔗 Ghép đôi thiết bị (mã 8 ký tự)", lambda _i, _m: self._ui_queue.put(("open_enroll", None))),
-            pystray.MenuItem("Thoát Tray UI (Dịch vụ sẽ tự dừng — F5)", lambda _i, _m: self._ui_queue.put(("quit", None))),
+            pystray.MenuItem("Ghép đôi thiết bị", lambda _i, _m: self._ui_queue.put(("open_enroll", None))),
+            pystray.MenuItem("Mở bảng điều khiển", lambda _i, _m: self._ui_queue.put(("show_panel", None))),
+            pystray.MenuItem("Thoát", lambda _i, _m: self._ui_queue.put(("quit", None))),
         )
-        return pystray.Icon(
-            "KidGuard",
-            create_tray_icon_image("active"),
-            "KidGuard (OpenGuard Kids) — Minh bạch NT1",
-            menu,
-        )
+        return pystray.Icon("KidGuard", create_tray_icon_image("active"), "KidGuard", menu)
+
+    def _update_panel_labels(self) -> None:
+        if self._panel_status_var is None or self._panel_detail_var is None:
+            return
+        st = self._latest_status
+        if not st:
+            self._panel_status_var.set("Đang kết nối...")
+            self._panel_detail_var.set("Chờ dịch vụ OGK-Agent")
+            return
+        if not st.get("paired"):
+            self._panel_status_var.set("Chưa ghép đôi")
+            self._panel_detail_var.set("Bấm Ghép đôi để nhập mã 8 ký tự")
+            return
+        tinfo = st.get("time") or {}
+        windows = ", ".join(tinfo.get("today_allowed_windows") or ["07:00 - 21:00"])
+        if tinfo.get("locked"):
+            self._panel_status_var.set("Đang khóa")
+            self._panel_detail_var.set(str(tinfo.get("lock_reason") or "Hết giờ"))
+        elif tinfo.get("in_grace_period"):
+            sec = int(round(float(tinfo.get("grace_remaining_sec") or 0)))
+            self._panel_status_var.set(f"Ân hạn {sec}s")
+            self._panel_detail_var.set("Hãy lưu bài ngay")
+        else:
+            self._panel_status_var.set(format_duration_vi(tinfo.get("remaining_sec")))
+            self._panel_detail_var.set(f"Khung giờ: {windows}")
+
+    def _build_control_panel(self) -> None:
+        """Bảng điều khiển tối giản dạng thẻ nổi (Control Center) có nút đổi Sáng / Tối."""
+        import tkinter as tk
+
+        root = self._root
+        for child in root.winfo_children():
+            if not isinstance(child, tk.Toplevel):
+                child.destroy()
+
+        root.title("KidGuard")
+        root.configure(bg=PALETTE["bg"])
+        root.resizable(False, False)
+        try:
+            root.attributes("-alpha", 0.95)
+        except Exception:
+            pass
+        _center_window(root, 360, 415)
+        root.protocol("WM_DELETE_WINDOW", lambda: self._ui_queue.put(("quit", None)))
+
+        top = tk.Frame(root, bg=PALETTE["bg"], padx=18, pady=14)
+        top.pack(fill="x")
+        tk.Label(top, text="🛡️ KidGuard", font=("Segoe UI", 13, "bold"), fg=PALETTE["text"], bg=PALETTE["bg"]).pack(side="left")
+
+        theme_lbl = "☀️ Sáng" if get_theme_name() == "dark" else "🌙 Tối"
+        tk.Button(
+            top,
+            text=theme_lbl,
+            command=self._toggle_panel_theme,
+            bg=PALETTE["tile"],
+            fg=PALETTE["text"],
+            activebackground=PALETTE["primary"],
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=4,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        ).pack(side="right")
+
+        body = tk.Frame(root, bg=PALETTE["bg"], padx=18)
+        body.pack(fill="both", expand=True)
+
+        if self._panel_status_var is None:
+            self._panel_status_var = tk.StringVar(value="Đang kết nối...")
+        if self._panel_detail_var is None:
+            self._panel_detail_var = tk.StringVar(value="Chờ dịch vụ OGK-Agent")
+
+        hero = tk.Frame(body, bg=PALETTE["card"], highlightbackground=PALETTE["border"], highlightthickness=1, padx=16, pady=14)
+        hero.pack(fill="x", pady=(0, 12))
+        tk.Label(hero, text="CÒN LẠI HÔM NAY", font=("Segoe UI", 8, "bold"), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
+        tk.Label(hero, textvariable=self._panel_status_var, font=("Segoe UI", 20, "bold"), fg=PALETTE["success"], bg=PALETTE["card"]).pack(anchor="w", pady=(2, 2))
+        tk.Label(hero, textvariable=self._panel_detail_var, font=("Segoe UI", 9), fg=PALETTE["muted"], bg=PALETTE["card"], wraplength=290, justify="left").pack(anchor="w")
+
+        # Lưới 2x2 kiểu Control Center
+        grid = tk.Frame(body, bg=PALETTE["bg"])
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="tile")
+        grid.columnconfigure(1, weight=1, uniform="tile")
+
+        tiles = [
+            ("🕒\nThời gian", "open_time", None, 0, 0),
+            ("📊\nHôm nay", "open_transparency", None, 0, 1),
+            ("🙋\nXin thêm giờ", "open_extra_time", None, 1, 0),
+            ("📢\nBáo chặn nhầm", "open_false_positive", "", 1, 1),
+        ]
+        for lbl, act, arg, r, c in tiles:
+            btn = tk.Button(
+                grid,
+                text=lbl,
+                command=lambda a=act, p=arg: self._ui_queue.put((a, p)),
+                bg=PALETTE["card"],
+                fg=PALETTE["text"],
+                activebackground=PALETTE["tile"],
+                activeforeground=PALETTE["primary"],
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=PALETTE["border"],
+                font=("Segoe UI", 9, "bold"),
+                pady=14,
+                cursor="hand2",
+            )
+            btn.grid(row=r, column=c, sticky="nsew", padx=(0 if c == 0 else 5, 5 if c == 0 else 0), pady=5)
+
+        tk.Button(
+            body,
+            text="🔗 Ghép đôi thiết bị (mã 8 ký tự)",
+            command=lambda: self._ui_queue.put(("open_enroll", None)),
+            bg=PALETTE["primary_dark"],
+            fg="#FFFFFF",
+            activebackground=PALETTE["primary"],
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            pady=9,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+        ).pack(fill="x", pady=(10, 6))
+
+        tk.Button(
+            body,
+            text="Thoát",
+            command=lambda: self._ui_queue.put(("quit", None)),
+            bg=PALETTE["tile"],
+            fg=PALETTE["muted"],
+            relief="flat",
+            bd=0,
+            pady=6,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        ).pack(fill="x")
+
+        self._update_panel_labels()
+        root.deiconify()
+        root.lift()
+
+    def _toggle_panel_theme(self) -> None:
+        toggle_theme_name()
+        self._build_control_panel()
 
     def _process_ui_queue(self) -> None:
         if self._root is None:
@@ -215,9 +348,12 @@ class KidGuardTrayApp:
                         pass
 
             elif action == "connection":
-                ok, msg = payload
+                ok, _msg = payload
                 if not ok and self._panel_detail_var is not None:
-                    self._panel_detail_var.set(f"Chưa kết nối được Agent IPC: {msg}")
+                    self._panel_detail_var.set("Mất kết nối OGK-Agent")
+
+            elif action == "show_panel":
+                self._build_control_panel()
 
             elif action == "notification":
                 self._handle_notification_ui(payload)
@@ -285,119 +421,8 @@ class KidGuardTrayApp:
 
         self._notify_balloon(fmt["title"], fmt["reason"])
 
-    def _update_panel_labels(self) -> None:
-        if self._panel_status_var is None or self._panel_detail_var is None:
-            return
-        st = self._latest_status
-        if not st:
-            self._panel_status_var.set("⏳ Đang kết nối OGK-Agent Service...")
-            self._panel_detail_var.set("Hãy đảm bảo Cửa sổ 2 (OGK-Agent) đang chạy.")
-            return
-        if not st.get("paired"):
-            self._panel_status_var.set("🔗 Thiết bị chưa ghép đôi")
-            self._panel_detail_var.set("Bấm nút 'Ghép đôi thiết bị (mã 8 ký tự)' bên dưới để nhập mã từ Dashboard.")
-            return
-        tinfo = st.get("time") or {}
-        windows = ", ".join(tinfo.get("today_allowed_windows") or ["07:00 - 21:00"])
-        if tinfo.get("locked"):
-            self._panel_status_var.set("🔒 Phiên sử dụng đang tạm khóa")
-            self._panel_detail_var.set(str(tinfo.get("lock_reason") or "Ngoài khung giờ hoặc hết hạn mức."))
-        elif tinfo.get("in_grace_period"):
-            sec = int(round(float(tinfo.get("grace_remaining_sec") or 0)))
-            self._panel_status_var.set(f"⏳ Ân hạn lưu bài: còn {sec} giây")
-            self._panel_detail_var.set("Hãy lưu lại bài học ngay hoặc bấm 'Xin thêm giờ'.")
-        else:
-            rem = format_duration_vi(tinfo.get("remaining_sec"))
-            self._panel_status_var.set(f"🛡️ Còn lại hôm nay: {rem}")
-            self._panel_detail_var.set(f"Khung giờ hôm nay: {windows} · Chế độ minh bạch NT1")
-
-    def _build_control_panel(self) -> None:
-        """Tạo cửa sổ bảng điều khiển KidGuard (hiện trực tiếp trên Linux / khi cần mở nhanh)."""
-        import tkinter as tk
-        from tkinter import ttk
-        from agent.tray.dialogs import PALETTE, _center_window
-
-        root = self._root
-        root.title("KidGuard — Bảng điều khiển của Trẻ (NT1/NT3/NT5)")
-        root.configure(bg=PALETTE["bg"])
-        root.resizable(False, False)
-        _center_window(root, 430, 405)
-        root.protocol("WM_DELETE_WINDOW", lambda: self._ui_queue.put(("quit", None)))
-
-        header = tk.Frame(root, bg=PALETTE["primary_dark"], padx=18, pady=12)
-        header.pack(fill="x")
-        tk.Label(
-            header,
-            text="🛡️ KidGuard (OpenGuard Kids)",
-            font=("Segoe UI", 13, "bold"),
-            fg="#FFFFFF",
-            bg=PALETTE["primary_dark"],
-        ).pack(anchor="w")
-        tk.Label(
-            header,
-            text="Công cụ đồng hành minh bạch — luôn hiển thị (NT1)",
-            font=("Segoe UI", 9),
-            fg="#D6ECFA",
-            bg=PALETTE["primary_dark"],
-        ).pack(anchor="w")
-
-        body = tk.Frame(root, bg=PALETTE["bg"], padx=18, pady=14)
-        body.pack(fill="both", expand=True)
-
-        self._panel_status_var = tk.StringVar(value="⏳ Đang kết nối OGK-Agent Service...")
-        self._panel_detail_var = tk.StringVar(value="Đang gửi nhịp tim minh bạch (F5) tới Service...")
-
-        status_card = tk.Frame(
-            body,
-            bg=PALETTE["card"],
-            highlightbackground=PALETTE["border"],
-            highlightthickness=1,
-            padx=12,
-            pady=10,
-        )
-        status_card.pack(fill="x", pady=(0, 12))
-        tk.Label(
-            status_card,
-            textvariable=self._panel_status_var,
-            font=("Segoe UI", 11, "bold"),
-            fg=PALETTE["primary_dark"],
-            bg=PALETTE["card"],
-        ).pack(anchor="w")
-        tk.Label(
-            status_card,
-            textvariable=self._panel_detail_var,
-            font=("Segoe UI", 9),
-            fg=PALETTE["muted"],
-            bg=PALETTE["card"],
-            wraplength=365,
-            justify="left",
-        ).pack(anchor="w", pady=(4, 0))
-
-        buttons = [
-            ("🔗 Ghép đôi thiết bị (Nhập mã 8 ký tự)", "open_enroll", None),
-            ("🕒 Xem thời gian còn lại & Khung giờ hôm nay", "open_time", None),
-            ("📊 Hôm nay em đã dùng gì & Nhật ký luật (NT5)", "open_transparency", None),
-            ("🙋 Xin thêm giờ (NT3)", "open_extra_time", None),
-            ("📢 Con nghĩ trang này bị chặn nhầm (NT3)", "open_false_positive", ""),
-        ]
-        for text_lbl, act, arg in buttons:
-            ttk.Button(
-                body,
-                text=text_lbl,
-                command=lambda a=act, p=arg: self._ui_queue.put((a, p)),
-            ).pack(fill="x", pady=3)
-
-        ttk.Button(
-            body,
-            text="Thoát Tray UI (Service tự dừng — F5)",
-            command=lambda: self._ui_queue.put(("quit", None)),
-        ).pack(fill="x", pady=(10, 0))
-
-        root.deiconify()
-        root.lift()
-
     def run(self) -> int:
-        """Khởi chạy Tray UI: đảm bảo biểu tượng luôn hiển thị (NT1) và nhịp tim F5."""
+        """Khởi chạy Tray UI."""
         import tkinter as tk
 
         self._root = tk.Tk()
@@ -412,25 +437,17 @@ class KidGuardTrayApp:
                 self._icon.run_detached()
             except Exception as exc:
                 logger.error("Không thể hiển thị biểu tượng Tray UI (F5): %s", exc)
-                # Báo ngay cho Service để tự dừng (chống chế độ ẩn F5)
                 self.controller.set_tray_visible(False, send_immediately=True)
                 self._root.destroy()
                 return 1
         else:
-            # Trên Linux (GNOME Wayland thường ẩn khay X11), thử bật pystray nếu có và vẫn giữ bảng điều khiển hiển thị
             try:
                 self._icon = self._build_pystray_icon()
                 self._icon.run_detached()
-            except Exception as exc:
-                logger.info("Bỏ qua pystray trên Linux (%s); dùng cửa sổ bảng điều khiển KidGuard (NT1).", exc)
+            except Exception:
                 self._icon = None
 
-        # Thông báo khởi động minh bạch (NT1)
-        self._notify_balloon(
-            "KidGuard đã sẵn sàng đồng hành (NT1)",
-            "Bấm vào biểu tượng khiên ở khay hệ thống để xem thời gian còn lại hoặc gửi yêu cầu tới phụ huynh.",
-        )
-
+        self._notify_balloon("KidGuard", "Đang hoạt động minh bạch.")
         self.controller.set_tray_visible(True, send_immediately=True)
         self.controller.start()
 
@@ -447,7 +464,6 @@ class KidGuardTrayApp:
         return 0
 
     def shutdown(self) -> None:
-        # Báo tray_visible=False khi thoát để Service tuân thủ F5
         self.controller.set_tray_visible(False, send_immediately=True)
         self.controller.stop()
         if self._icon is not None:
@@ -467,15 +483,13 @@ class KidGuardTrayApp:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Khởi chạy OGK-Agent Tray UI (minh bạch NT1, NT3, NT4, NT5)."
-    )
-    parser.add_argument("--ipc-host", default=None, help="Địa chỉ IPC Service (mặc định 127.0.0.1)")
-    parser.add_argument("--ipc-port", type=int, default=None, help="Cổng IPC Service (mặc định 18765)")
-    parser.add_argument("--token-file", type=Path, default=None, help="Đường dẫn tệp ipc_token.txt")
-    parser.add_argument("--open-enroll", action="store_true", help="Mở ngay hộp thoại nhập mã ghép 8 ký tự")
-    parser.add_argument("--open-transparency", action="store_true", help="Mở ngay màn hình 'Hôm nay em đã dùng gì'")
-    parser.add_argument("--show-panel", action="store_true", help="Luôn mở cửa sổ bảng điều khiển KidGuard")
+    parser = argparse.ArgumentParser(description="Khởi chạy OGK-Agent Tray UI.")
+    parser.add_argument("--ipc-host", default=None)
+    parser.add_argument("--ipc-port", type=int, default=None)
+    parser.add_argument("--token-file", type=Path, default=None)
+    parser.add_argument("--open-enroll", action="store_true")
+    parser.add_argument("--open-transparency", action="store_true")
+    parser.add_argument("--show-panel", action="store_true")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s %(name)s: %(message)s")

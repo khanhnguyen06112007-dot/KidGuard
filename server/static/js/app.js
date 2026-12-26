@@ -1,7 +1,23 @@
-/* KidGuard Dashboard — Client JS nhẹ, tự chứa 100% (không phụ thuộc CDN ngoài) */
+/* KidGuard Control Center — Theme Engine + API Helper + SVG Charts */
 
 (function () {
   "use strict";
+
+  const THEME_KEY = "kidguard_theme";
+
+  function applyTheme(theme) {
+    const resolved = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", resolved);
+    localStorage.setItem(THEME_KEY, resolved);
+    document.querySelectorAll(".js-theme-toggle").forEach((btn) => {
+      btn.textContent = resolved === "dark" ? "☀️ Sáng" : "🌙 Tối";
+    });
+  }
+
+  function initTheme() {
+    const saved = localStorage.getItem(THEME_KEY);
+    applyTheme(saved || "dark");
+  }
 
   function readCookie(name) {
     const parts = document.cookie ? document.cookie.split("; ") : [];
@@ -32,9 +48,7 @@
     el.className = `toast ${type}`;
     el.textContent = message;
     container.appendChild(el);
-    setTimeout(() => {
-      el.remove();
-    }, 4500);
+    setTimeout(() => el.remove(), 3800);
   }
 
   async function apiFetch(url, options = {}) {
@@ -58,7 +72,7 @@
       const err = new Error(
         (data && typeof data.detail === "string" && data.detail) ||
           (data && Array.isArray(data.detail) && data.detail.map((d) => d.msg).join("; ")) ||
-          `Lỗi HTTP ${resp.status}`
+          `Lỗi ${resp.status}`
       );
       err.status = resp.status;
       err.data = data;
@@ -77,22 +91,22 @@
       .replace(/'/g, "&#39;");
   }
 
-  function renderSvgBarChart(containerId, items, labelKey, valueKey, color = "#1b6ca8") {
+  function renderSvgBarChart(containerId, items, labelKey, valueKey, color = "#38bdf8") {
     const el = document.getElementById(containerId);
     if (!el) return;
     if (!items || items.length === 0) {
-      el.innerHTML = '<p class="muted">Chưa có dữ liệu sử dụng trong khoảng thời gian này.</p>';
+      el.innerHTML = '<p class="muted">Chưa có dữ liệu</p>';
       return;
     }
-    const width = 640;
-    const height = 210;
-    const padX = 36;
-    const padTop = 26;
-    const padBottom = 36;
+    const width = 620;
+    const height = 195;
+    const padX = 28;
+    const padTop = 24;
+    const padBottom = 32;
     const chartH = height - padTop - padBottom;
     const maxVal = Math.max(1, ...items.map((it) => Number(it[valueKey] || 0)));
     const step = (width - padX * 2) / items.length;
-    const barW = Math.min(44, Math.max(10, step * 0.58));
+    const barW = Math.min(40, Math.max(10, step * 0.56));
 
     const bars = items
       .map((it, idx) => {
@@ -104,33 +118,40 @@
         const rawLbl = String(it[labelKey] || "");
         const shortLbl = rawLbl.length > 5 ? rawLbl.slice(5) : rawLbl;
         return `
-          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, barH)}" rx="4" fill="${color}">
-            <title>${escapeHtml(rawLbl)}: ${val.toFixed(1)} phút</title>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(3, barH)}" rx="6" fill="${color}" opacity="0.9">
+            <title>${escapeHtml(rawLbl)}: ${val.toFixed(1)}p</title>
           </rect>
-          <text x="${cx.toFixed(1)}" y="${Math.max(14, y - 6).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="600" fill="#1b2838">${Math.round(val)}p</text>
-          <text x="${cx.toFixed(1)}" y="${(height - 12).toFixed(1)}" text-anchor="middle" font-size="10" fill="#5b6b7f">${escapeHtml(shortLbl)}</text>
+          <text x="${cx.toFixed(1)}" y="${Math.max(13, y - 6).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--chart-text)">${Math.round(val)}p</text>
+          <text x="${cx.toFixed(1)}" y="${(height - 10).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--muted)">${escapeHtml(shortLbl)}</text>
         `;
       })
       .join("");
 
     el.innerHTML = `
-      <svg class="svg-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Biểu đồ thời lượng sử dụng">
-        <line x1="${padX}" y1="${padTop + chartH}" x2="${width - padX}" y2="${padTop + chartH}" stroke="#dce5ef" stroke-width="1.5" />
+      <svg class="svg-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet">
+        <line x1="${padX}" y1="${padTop + chartH}" x2="${width - padX}" y2="${padTop + chartH}" stroke="var(--chart-axis)" stroke-width="1.2" />
         ${bars}
       </svg>
     `;
   }
 
-  // Nút đăng xuất dùng chung ở thanh topbar
+  initTheme();
+
   document.addEventListener("DOMContentLoaded", () => {
+    initTheme();
+    document.querySelectorAll(".js-theme-toggle").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const current = document.documentElement.getAttribute("data-theme") || "dark";
+        applyTheme(current === "dark" ? "light" : "dark");
+      });
+    });
+
     const logoutBtn = document.getElementById("btn-logout");
     if (logoutBtn) {
       logoutBtn.addEventListener("click", async () => {
         try {
           await apiFetch("/auth/logout", { method: "POST" });
-        } catch (_) {
-          // Bỏ qua nếu phiên đã hết hạn
-        }
+        } catch (_) {}
         window.location.href = "/login";
       });
     }
@@ -142,5 +163,6 @@
     getCsrfToken,
     escapeHtml,
     renderSvgBarChart,
+    applyTheme,
   };
 })();
