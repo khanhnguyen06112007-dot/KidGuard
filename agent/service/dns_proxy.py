@@ -1,9 +1,9 @@
-"""[N5.1–N5.2] F2: DNS Proxy cục bộ (127.0.0.1:53), lọc 6 nhóm, DoH, NT6 & SafeSearch.
+"""[N5.1–N5.3] F2: DNS Proxy cục bộ (127.0.0.1:53), SafeSearch, log NT2 & thông báo NT4.
 
 - [N5.1] DomainPolicyEngine (NT6 bất biến -> DoH -> blocked_domains -> allowed_domains -> 6 nhóm).
-- [N5.2] Cưỡng chế SafeSearch bằng bản ghi DNS CNAME (Google, Bing, DuckDuckGo, YouTube)
-  và trả `NOERROR` rỗng cho truy vấn `HTTPS` (type 65) / `SVCB` (type 64) để ngăn trình duyệt
-  vượt SafeSearch qua ECH/HTTPS RR.
+- [N5.2] Cưỡng chế SafeSearch bằng bản ghi DNS CNAME và trả NOERROR rỗng cho HTTPS RR (65).
+- [N5.3] Ghi sự kiện `domain_query`/`blocked_domain` chỉ lưu tên miền cấp hai (NT2),
+  và gửi thông báo giải thích minh bạch kèm lý do + ai đặt luật khi chặn web (NT4).
 """
 
 from __future__ import annotations
@@ -13,13 +13,16 @@ import logging
 import socket
 import socketserver
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from dnslib import A, AAAA, CNAME, QTYPE, RCODE, RR, DNSRecord
 
+from agent.service.local_store import LocalStore
 from shared.constants import (
     DEFAULT_BLOCKED_CATEGORIES_6_11,
     SAFESEARCH_REWRITES,
@@ -285,6 +288,11 @@ class LocalDNSProxyServer:
         port: int = 53,
         upstream_dns: str = "8.8.8.8",
         upstream_resolver: Callable[[bytes], bytes] | None = None,
+        store: LocalStore | None = None,
+        policy_id: int | None = None,
+        on_notification: Callable[[dict[str, Any]], None] | None = None,
+        query_log_dedupe_sec: float = 30.0,
+        block_notify_dedupe_sec: float = 3.0,
     ) -> None:
         self.engine = engine
         self.host = host
@@ -293,8 +301,85 @@ class LocalDNSProxyServer:
         self._upstream_resolver = upstream_resolver or (
             lambda raw: _default_udp_forward(raw, self.upstream_dns)
         )
+        self.store = store
+        self.policy_id = policy_id
+        self._on_notification = on_notification
+        self._query_log_dedupe_sec = max(0.0, float(query_log_dedupe_sec))
+        self._block_notify_dedupe_sec = max(0.0, float(block_notify_dedupe_sec))
+        self._log_lock = threading.RLock()
+        self._last_query_logged: dict[str, float] = {}
+        self._last_block_notified: dict[str, float] = {}
         self._server: _ThreadedUDPServer | None = None
         self._thread: threading.Thread | None = None
+
+    def set_policy_id(self, policy_id: int | None) -> None:
+        self.policy_id = policy_id
+
+    def _record_decision(self, decision: DomainDecision) -> None:
+        """Ghi sự kiện tên miền cấp hai (NT2) và gửi thông báo giải thích khi chặn (NT4)."""
+        clean_domain = _normalize_domain(decision.domain)
+        if not clean_domain or "." not in clean_domain:
+            return
+        try:
+            sld = extract_second_level_domain(clean_domain)
+        except ValueError:
+            return
+
+        now_mono = time.monotonic()
+        if decision.action == "block":
+            with self._log_lock:
+                last_n = self._last_block_notified.get(sld, -9999.0)
+                should_notify = (now_mono - last_n) >= self._block_notify_dedupe_sec
+                if should_notify:
+                    self._last_block_notified[sld] = now_mono
+
+            if self.store is not None:
+                try:
+                    self.store.enqueue_event(
+                        event_type="blocked_domain",
+                        subject=sld,
+                        duration_sec=0,
+                        policy_id=self.policy_id,
+                    )
+                except Exception as exc:
+                    logger.warning("Không ghi được sự kiện blocked_domain/%s: %s", sld, exc)
+
+            if should_notify and self._on_notification is not None:
+                try:
+                    self._on_notification(
+                        {
+                            "type": "blocked_domain",
+                            "domain": clean_domain,
+                            "second_level_domain": sld,
+                            "subject": sld,
+                            "category": decision.category,
+                            "reason": decision.reason,
+                            "rule_author": decision.rule_author,
+                            "is_doh_endpoint": decision.is_doh_endpoint,
+                            "ts": datetime.now(timezone.utc).isoformat(),
+                        }
+                    )
+                except Exception as exc:
+                    logger.warning("Callback thông báo chặn web lỗi: %s", exc)
+            return
+
+        # allow / safesearch -> ghi domain_query (chỉ tên miền cấp hai, có dedupe)
+        with self._log_lock:
+            last_q = self._last_query_logged.get(sld, -9999.0)
+            if (now_mono - last_q) < self._query_log_dedupe_sec:
+                return
+            self._last_query_logged[sld] = now_mono
+
+        if self.store is not None:
+            try:
+                self.store.enqueue_event(
+                    event_type="domain_query",
+                    subject=sld,
+                    duration_sec=0,
+                    policy_id=self.policy_id,
+                )
+            except Exception as exc:
+                logger.warning("Không ghi được sự kiện domain_query/%s: %s", sld, exc)
 
     @property
     def bound_port(self) -> int:
@@ -348,6 +433,7 @@ class LocalDNSProxyServer:
 
         qname = str(request.q.qname)
         decision = self.engine.evaluate(qname)
+        self._record_decision(decision)
 
         if decision.action == "block":
             return self._build_block_reply(request), decision
