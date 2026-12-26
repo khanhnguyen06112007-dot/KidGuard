@@ -299,7 +299,7 @@ KidGuard/
 
 #### N4 — F2: Kiểm soát Ứng dụng (`App Controller`)
 - [x] **[N4.1]** Giám sát tiến trình đang chạy bằng `psutil`, đối chiếu đồng thời **tên tiến trình + mã băm SHA-256** của tệp thực thi (đảm bảo đổi tên `notepad.exe` thành `game.exe` vẫn bị nhận diện chính xác).
-- [ ] **[N4.2]** Khi phát hiện ứng dụng bị chặn (hoặc hết ngân sách nhóm ứng dụng): kết thúc tiến trình, ghi sự kiện `blocked_app` (đúng lược đồ NT2) và gửi ngay thông báo kèm **lý do + ai đặt luật** qua kênh IPC cho Tray UI hiển thị (NT4, tuyệt đối không chặn im lặng).
+- [x] **[N4.2]** Khi phát hiện ứng dụng bị chặn (hoặc hết ngân sách nhóm ứng dụng): kết thúc tiến trình, ghi sự kiện `blocked_app` (đúng lược đồ NT2) và gửi ngay thông báo kèm **lý do + ai đặt luật** qua kênh IPC cho Tray UI hiển thị (NT4, tuyệt đối không chặn im lặng).
 
 #### N5 — F2: DNS Proxy cục bộ (`127.0.0.1:53`) & Cưỡng chế SafeSearch
 - [ ] **[N5.1]** Xây dựng DNS Proxy cục bộ lắng nghe tại **`127.0.0.1:53`** (chuyển tiếp truy vấn hợp lệ lên upstream DNS), hỗ trợ chặn theo tên miền và **toàn bộ tên miền con**, áp dụng bảng phân loại 6 nhóm (mặc định trẻ 6–11 tuổi), phát hiện và xử lý các điểm cuối **DoH** trong bộ dữ liệu kiểm thử, và **tuyệt đối miễn chặn danh sách NT6** (cổng trường học, Tổng đài 111, cứu hộ khẩn cấp).

@@ -1,22 +1,52 @@
-"""[N4.1] F2: Giám sát tiến trình bằng psutil và đối chiếu tên + mã băm SHA-256.
+"""[N4.1–N4.2] F2: Giám sát tiến trình (psutil), SHA-256, chặn tiến trình & thông báo NT4.
 
-- Đối chiếu đồng thời tên tiến trình và mã băm SHA-256 của tệp thực thi (có cache
-  theo `(path_lower, st_mtime_ns, st_size)` để nhẹ CPU).
-- Bảo đảm đổi tên `notepad.exe` thành `game.exe` vẫn bị nhận diện chính xác qua SHA-256.
-- Tuyệt đối bảo vệ tiến trình cốt lõi của hệ điều hành Windows (`CRITICAL_OS_PROCESSES`)
-  và PID của chính tiến trình Agent.
+- [N4.1] Đối chiếu đồng thời tên tiến trình và mã băm SHA-256 (cache theo mtime/size),
+  bảo vệ tiến trình cốt lõi Windows (`CRITICAL_OS_PROCESSES`) và PID của chính Agent.
+- [N4.2] Kết thúc tiến trình vi phạm, ghi sự kiện `app_start`/`app_stop`/`blocked_app`
+  chuẩn tối giản NT2 (không lưu tiêu đề cửa sổ) và gửi thông báo giải thích minh bạch
+  kèm lý do + người đặt luật (NT4).
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import psutil
+
+from agent.service.local_store import LocalStore
+
+logger = logging.getLogger(__name__)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def terminate_process(pid: int, timeout_sec: float = 1.5) -> bool:
+    """Kết thúc tiến trình theo PID (terminate trước, quá timeout thì kill)."""
+    try:
+        proc = psutil.Process(int(pid))
+        proc.terminate()
+        try:
+            proc.wait(timeout=max(0.1, float(timeout_sec)))
+        except psutil.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        return True
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.AccessDenied, OSError) as exc:
+        logger.warning("Không thể kết thúc PID %s: %s", pid, exc)
+        return False
 
 CRITICAL_OS_PROCESSES: frozenset[str] = frozenset(
     {
@@ -115,17 +145,51 @@ class AppController:
         self,
         policy_rules: dict[str, Any] | None = None,
         policy_id: int | None = None,
+        store: LocalStore | None = None,
+        on_notification: Callable[[dict[str, Any]], None] | None = None,
+        terminate_fn: Callable[[int], bool] | None = None,
+        monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lock = threading.RLock()
         self._policy_id = policy_id
+        self.store = store
+        self._on_notification = on_notification
+        self._terminate_fn = terminate_fn or terminate_process
+        self._monotonic_fn = monotonic_fn
         self._mode: str = "blocklist"
         self._blocked_rules: list[dict[str, str]] = []
         self._allowed_rules: list[dict[str, str]] = []
         self._rule_author: str = "Phụ huynh"
         self._sha_cache: dict[str, tuple[int, int, str]] = {}
         self._own_pid: int = os.getpid()
+        self._active_apps: dict[str, float] = {}
+        self._last_block_notify_mono: dict[str, float] = {}
         if policy_rules is not None:
             self.update_policy(policy_rules, policy_id=policy_id)
+
+    def _emit_event(self, event_type: str, subject: str, duration_sec: int = 0) -> None:
+        if self.store is None:
+            return
+        clean_subj = str(subject or "").strip()
+        if not clean_subj or " - " in clean_subj:
+            return
+        try:
+            self.store.enqueue_event(
+                event_type=event_type,
+                subject=clean_subj[:120],
+                duration_sec=max(0, min(86400, int(duration_sec))),
+                policy_id=self._policy_id,
+            )
+        except Exception as exc:
+            logger.warning("Không ghi được sự kiện %s/%s: %s", event_type, clean_subj, exc)
+
+    def _notify(self, payload: dict[str, Any]) -> None:
+        if self._on_notification is None:
+            return
+        try:
+            self._on_notification(payload)
+        except Exception as exc:
+            logger.warning("Callback thông báo AppController lỗi: %s", exc)
 
     def update_policy(self, policy_rules: dict[str, Any], policy_id: int | None = None) -> None:
         with self._lock:
@@ -312,3 +376,85 @@ class AppController:
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
         return decisions
+
+    def enforce_once(
+        self,
+        exceeded_groups: dict[str, dict[str, Any]] | None = None,
+        process_list: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Thực thi 1 vòng giám sát: kết thúc app bị chặn, ghi log NT2 và thông báo NT4."""
+        if process_list is None:
+            decisions = self.scan_processes(exceeded_groups=exceeded_groups)
+        else:
+            decisions = [
+                self.inspect_process(
+                    name=str(item.get("name") or ""),
+                    exe_path=item.get("exe"),
+                    pid=int(item["pid"]) if item.get("pid") is not None else None,
+                    exceeded_groups=exceeded_groups,
+                )
+                for item in process_list
+                if str(item.get("name") or "").strip()
+            ]
+
+        now_mono = float(self._monotonic_fn())
+        seen_allowed: dict[str, str] = {}
+        blocked_items: list[dict[str, Any]] = []
+
+        for dec in decisions:
+            if not dec.name:
+                continue
+            key = dec.name.lower()
+            if dec.allowed:
+                if dec.matched_by not in ("os_protected", "self"):
+                    seen_allowed[key] = dec.name
+                continue
+
+            terminated = False
+            if dec.pid is not None:
+                terminated = bool(self._terminate_fn(dec.pid))
+
+            self._emit_event("blocked_app", dec.name, 0)
+            last_notif = self._last_block_notify_mono.get(key, -9999.0)
+            if (now_mono - last_notif) >= 2.0:
+                self._last_block_notify_mono[key] = now_mono
+                notif = {
+                    "type": "blocked_app",
+                    "subject": dec.name,
+                    "pid": dec.pid,
+                    "matched_by": dec.matched_by,
+                    "matched_rule": dec.matched_rule,
+                    "reason": dec.reason,
+                    "rule_author": dec.rule_author,
+                    "terminated": terminated,
+                    "ts": _utc_now().isoformat(),
+                }
+                self._notify(notif)
+            blocked_items.append(
+                {
+                    "pid": dec.pid,
+                    "name": dec.name,
+                    "matched_by": dec.matched_by,
+                    "matched_rule": dec.matched_rule,
+                    "reason": dec.reason,
+                    "rule_author": dec.rule_author,
+                    "terminated": terminated,
+                }
+            )
+
+        # Ghi nhận vòng đời app_start / app_stop (chỉ lưu tên ứng dụng, không lưu tiêu đề cửa sổ — NT2)
+        with self._lock:
+            for key, display_name in seen_allowed.items():
+                if key not in self._active_apps:
+                    self._active_apps[key] = now_mono
+                    self._emit_event("app_start", display_name, 0)
+            for key in list(self._active_apps.keys()):
+                if key not in seen_allowed:
+                    started = self._active_apps.pop(key)
+                    dur = max(0, int(round(now_mono - started)))
+                    self._emit_event("app_stop", key, dur)
+
+        return {
+            "active_app_names": sorted(seen_allowed.keys()),
+            "blocked": blocked_items,
+        }
