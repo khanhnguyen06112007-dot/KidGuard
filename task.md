@@ -298,7 +298,7 @@ KidGuard/
 - [x] **[N3.4]** **Chống chỉnh đồng hồ hệ thống:** đo thời gian bằng đồng hồ đơn điệu `time.monotonic()` kết hợp đối chiếu giờ server khi heartbeat; thử nghiệm **lùi đồng hồ 3 giờ**, quota không được tăng và sự kiện bất thường phải được ghi nhận. *(Nên có: hỗ trợ bộ đếm ngân sách độc lập theo nhóm ứng dụng, ví dụ học tập không giới hạn / trò chơi 45 phút.)*
 
 #### N4 — F2: Kiểm soát Ứng dụng (`App Controller`)
-- [ ] **[N4.1]** Giám sát tiến trình đang chạy bằng `psutil`, đối chiếu đồng thời **tên tiến trình + mã băm SHA-256** của tệp thực thi (đảm bảo đổi tên `notepad.exe` thành `game.exe` vẫn bị nhận diện chính xác).
+- [x] **[N4.1]** Giám sát tiến trình đang chạy bằng `psutil`, đối chiếu đồng thời **tên tiến trình + mã băm SHA-256** của tệp thực thi (đảm bảo đổi tên `notepad.exe` thành `game.exe` vẫn bị nhận diện chính xác).
 - [ ] **[N4.2]** Khi phát hiện ứng dụng bị chặn (hoặc hết ngân sách nhóm ứng dụng): kết thúc tiến trình, ghi sự kiện `blocked_app` (đúng lược đồ NT2) và gửi ngay thông báo kèm **lý do + ai đặt luật** qua kênh IPC cho Tray UI hiển thị (NT4, tuyệt đối không chặn im lặng).
 
 #### N5 — F2: DNS Proxy cục bộ (`127.0.0.1:53`) & Cưỡng chế SafeSearch
