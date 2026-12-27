@@ -441,6 +441,493 @@ class AllInOneBackend:
             self.server_mode = "stopped"
 
 
+DESKTOP_THEMES: dict[str, dict[str, str]] = {
+    "dark": {
+        "bg": "#0B1120",
+        "surface": "#131D33",
+        "surface_alt": "#192642",
+        "surface_hover": "#213254",
+        "surface_press": "#17243D",
+        "border": "#263554",
+        "border_hover": "#38BDF8",
+        "primary": "#2563EB",
+        "primary_hover": "#1D4ED8",
+        "primary_press": "#1E40AF",
+        "primary_badge": "#3B82F6",
+        "on_primary": "#FFFFFF",
+        "on_primary_sub": "#DBEAFE",
+        "accent": "#38BDF8",
+        "accent_bg": "#122B44",
+        "success": "#34D399",
+        "success_bg": "#10302B",
+        "warning": "#FBBF24",
+        "warning_bg": "#332712",
+        "danger": "#F87171",
+        "danger_fill": "#DC2626",
+        "danger_hover": "#B91C1C",
+        "danger_press": "#991B1B",
+        "danger_bg": "#341820",
+        "text": "#F8FAFC",
+        "text_secondary": "#CBD5E1",
+        "muted": "#94A3B8",
+        "track": "#1E2D4A",
+        "focus_ring": "#38BDF8",
+    },
+    "light": {
+        "bg": "#F1F5F9",
+        "surface": "#FFFFFF",
+        "surface_alt": "#F8FAFC",
+        "surface_hover": "#EFF6FF",
+        "surface_press": "#DBEAFE",
+        "border": "#DCE5F2",
+        "border_hover": "#2563EB",
+        "primary": "#2563EB",
+        "primary_hover": "#1D4ED8",
+        "primary_press": "#1E40AF",
+        "primary_badge": "#3B82F6",
+        "on_primary": "#FFFFFF",
+        "on_primary_sub": "#DBEAFE",
+        "accent": "#0284C7",
+        "accent_bg": "#E0F2FE",
+        "success": "#059669",
+        "success_bg": "#DCFCE7",
+        "warning": "#B45309",
+        "warning_bg": "#FEF3C7",
+        "danger": "#DC2626",
+        "danger_fill": "#DC2626",
+        "danger_hover": "#B91C1C",
+        "danger_press": "#991B1B",
+        "danger_bg": "#FEE2E2",
+        "text": "#0F172A",
+        "text_secondary": "#334155",
+        "muted": "#475569",
+        "track": "#E2E8F0",
+        "focus_ring": "#2563EB",
+    },
+}
+
+
+def _enable_windows_hidpi() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def _apply_windows_titlebar_theme(win: Any, is_dark: bool) -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        val = ctypes.c_int(1 if is_dark else 0)
+        for attr in (20, 19):
+            res = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_int(attr),
+                ctypes.byref(val),
+                ctypes.sizeof(val),
+            )
+            if res == 0:
+                break
+    except Exception:
+        pass
+
+
+def _detect_lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            ip = str(sock.getsockname()[0])
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def _draw_rounded_rect(
+    canvas: Any,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    radius: float,
+    **kwargs: Any,
+) -> int:
+    r = max(0.0, min(float(radius), (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    if r <= 0.5:
+        return canvas.create_rectangle(x1, y1, x2, y2, **kwargs)
+    points = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
+def _render_vector_icon(kind: str, size: int, color: str, *, accent: str | None = None) -> Any:
+    """Vẽ icon vector 4× anti-aliased bằng Pillow (không dùng emoji) cho Tkinter."""
+    from PIL import Image, ImageDraw, ImageTk
+
+    scale = 4
+    s = size * scale
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    w = max(2, int(round(s * 0.085)))
+    m = int(round(s * 0.14))
+
+    if kind == "shield":
+        outer = [
+            (s * 0.50, s * 0.06),
+            (s * 0.88, s * 0.21),
+            (s * 0.84, s * 0.58),
+            (s * 0.50, s * 0.94),
+            (s * 0.16, s * 0.58),
+            (s * 0.12, s * 0.21),
+        ]
+        draw.polygon(outer, fill=color)
+        inner_fill = accent or "#1D4ED8"
+        inner = [
+            (s * 0.50, s * 0.16),
+            (s * 0.78, s * 0.27),
+            (s * 0.75, s * 0.56),
+            (s * 0.50, s * 0.84),
+            (s * 0.25, s * 0.56),
+            (s * 0.22, s * 0.27),
+        ]
+        draw.polygon(inner, fill=inner_fill)
+        draw.line(
+            [(s * 0.34, s * 0.51), (s * 0.45, s * 0.63), (s * 0.67, s * 0.39)],
+            fill="#FFFFFF",
+            width=max(3, int(round(s * 0.095))),
+            joint="curve",
+        )
+    elif kind == "sun":
+        cx = cy = s * 0.5
+        r_core = s * 0.18
+        draw.ellipse((cx - r_core, cy - r_core, cx + r_core, cy + r_core), fill=color)
+        import math
+
+        for i in range(8):
+            ang = i * math.pi / 4.0
+            x1 = cx + math.cos(ang) * s * 0.29
+            y1 = cy + math.sin(ang) * s * 0.29
+            x2 = cx + math.cos(ang) * s * 0.42
+            y2 = cy + math.sin(ang) * s * 0.42
+            draw.line((x1, y1, x2, y2), fill=color, width=w)
+    elif kind == "moon":
+        draw.ellipse((s * 0.16, s * 0.14, s * 0.86, s * 0.86), fill=color)
+        draw.ellipse((s * 0.36, s * 0.06, s * 0.98, s * 0.68), fill=(0, 0, 0, 0))
+    elif kind == "globe":
+        draw.ellipse((m, m, s - m, s - m), outline=color, width=w)
+        draw.ellipse((s * 0.34, m, s * 0.66, s - m), outline=color, width=max(2, w - 1))
+        draw.line((m, s * 0.5, s - m, s * 0.5), fill=color, width=max(2, w - 1))
+        draw.line((s * 0.20, s * 0.32, s * 0.80, s * 0.32), fill=color, width=max(1, w - 2))
+        draw.line((s * 0.20, s * 0.68, s * 0.80, s * 0.68), fill=color, width=max(1, w - 2))
+    elif kind == "child":
+        # Đầu tròn + vai bo gọn tượng trưng cho hồ sơ trẻ em
+        hr = s * 0.165
+        draw.ellipse((s * 0.5 - hr, s * 0.15, s * 0.5 + hr, s * 0.15 + 2 * hr), outline=color, width=w)
+        draw.arc((s * 0.18, s * 0.52, s * 0.82, s * 1.12), start=195, end=345, fill=color, width=w)
+        draw.line((s * 0.20, s * 0.82, s * 0.80, s * 0.82), fill=color, width=w)
+    elif kind == "clock":
+        draw.ellipse((m, m, s - m, s - m), outline=color, width=w)
+        draw.line((s * 0.5, s * 0.30, s * 0.5, s * 0.52, s * 0.67, s * 0.61), fill=color, width=w, joint="curve")
+    elif kind == "chart":
+        bw = s * 0.16
+        bars = [
+            (s * 0.17, s * 0.52, s * 0.83),
+            (s * 0.42, s * 0.22, s * 0.83),
+            (s * 0.67, s * 0.38, s * 0.83),
+        ]
+        for bx, by1, by2 in bars:
+            draw.rounded_rectangle((bx, by1, bx + bw, by2), radius=s * 0.04, fill=color)
+    elif kind == "plus_clock":
+        draw.ellipse((m, m, s - m, s - m), outline=color, width=w)
+        draw.line((s * 0.5, s * 0.32, s * 0.5, s * 0.68), fill=color, width=w)
+        draw.line((s * 0.32, s * 0.5, s * 0.68, s * 0.5), fill=color, width=w)
+    elif kind == "flag":
+        draw.line((s * 0.24, s * 0.16, s * 0.24, s * 0.86), fill=color, width=w)
+        draw.rounded_rectangle((s * 0.26, s * 0.18, s * 0.82, s * 0.54), radius=s * 0.06, outline=color, width=w)
+    elif kind == "link":
+        draw.rounded_rectangle((s * 0.12, s * 0.34, s * 0.56, s * 0.66), radius=s * 0.14, outline=color, width=w)
+        draw.rounded_rectangle((s * 0.44, s * 0.34, s * 0.88, s * 0.66), radius=s * 0.14, outline=color, width=w)
+        draw.line((s * 0.38, s * 0.50, s * 0.62, s * 0.50), fill=color, width=w)
+    elif kind == "copy":
+        draw.rounded_rectangle((s * 0.16, s * 0.14, s * 0.64, s * 0.68), radius=s * 0.08, outline=color, width=w)
+        draw.rounded_rectangle((s * 0.36, s * 0.32, s * 0.84, s * 0.86), radius=s * 0.08, fill=accent or (0, 0, 0, 0), outline=color, width=w)
+    elif kind == "check":
+        draw.line(
+            [(s * 0.18, s * 0.52), (s * 0.41, s * 0.74), (s * 0.84, s * 0.28)],
+            fill=color,
+            width=max(3, int(round(s * 0.11))),
+            joint="curve",
+        )
+    elif kind == "minimize":
+        draw.line((s * 0.20, s * 0.62, s * 0.80, s * 0.62), fill=color, width=max(3, int(round(s * 0.10))))
+    elif kind == "power":
+        draw.arc((s * 0.16, s * 0.20, s * 0.84, s * 0.88), start=310, end=230, fill=color, width=w)
+        draw.line((s * 0.50, s * 0.12, s * 0.50, s * 0.48), fill=color, width=w)
+
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    out = img.resize((size, size), resample)
+    return ImageTk.PhotoImage(out)
+
+
+_MODERN_BUTTON_CLS: Any = None
+
+
+def _get_modern_button_cls() -> Any:
+    global _MODERN_BUTTON_CLS
+    if _MODERN_BUTTON_CLS is not None:
+        return _MODERN_BUTTON_CLS
+
+    import tkinter as tk
+
+    class _ModernButton(tk.Canvas):
+        """Nút Canvas bo góc mượt có hover/press/focus bàn phím & icon vector anti-aliased."""
+
+        def __init__(
+            self,
+            parent: Any,
+            *,
+            title: str,
+            command: Any,
+            subtitle: str = "",
+            icon: Any = None,
+            icon_bg: str | None = None,
+            bg: str = "#131D33",
+            hover_bg: str = "#213254",
+            press_bg: str = "#17243D",
+            fg: str = "#F8FAFC",
+            sub_fg: str = "#94A3B8",
+            border: str = "",
+            hover_border: str = "",
+            focus_ring: str = "#38BDF8",
+            radius: int = 12,
+            height: int = 48,
+            width: int = 0,
+            align: str = "left",
+            title_font: tuple[Any, ...] = ("Segoe UI", 10, "bold"),
+            sub_font: tuple[Any, ...] = ("Segoe UI", 8),
+            parent_bg: str = "#0B1120",
+        ) -> None:
+            kwargs: dict[str, Any] = {
+                "height": height,
+                "bg": parent_bg,
+                "highlightthickness": 0,
+                "bd": 0,
+                "cursor": "hand2",
+                "takefocus": 1,
+            }
+            if width > 0:
+                kwargs["width"] = width
+            super().__init__(parent, **kwargs)
+            self._title = title
+            self._subtitle = subtitle
+            self._command = command
+            self._icon = icon
+            self._icon_bg = icon_bg
+            self._bg = bg
+            self._hover_bg = hover_bg
+            self._press_bg = press_bg
+            self._fg = fg
+            self._sub_fg = sub_fg
+            self._border = border
+            self._hover_border = hover_border or border
+            self._focus_ring = focus_ring
+            self._radius = radius
+            self._align = align
+            self._title_font = title_font
+            self._sub_font = sub_font
+            self._hovered = False
+            self._pressed = False
+            self._focused = False
+
+            self.bind("<Configure>", lambda _e: self.redraw())
+            self.bind("<Enter>", self._on_enter)
+            self.bind("<Leave>", self._on_leave)
+            self.bind("<ButtonPress-1>", self._on_press)
+            self.bind("<ButtonRelease-1>", self._on_release)
+            self.bind("<FocusIn>", self._on_focus_in)
+            self.bind("<FocusOut>", self._on_focus_out)
+            self.bind("<Return>", lambda _e: self._invoke())
+            self.bind("<space>", lambda _e: self._invoke())
+
+        def _on_enter(self, _e: Any) -> None:
+            self._hovered = True
+            self.redraw()
+
+        def _on_leave(self, _e: Any) -> None:
+            self._hovered = False
+            self._pressed = False
+            self.redraw()
+
+        def _on_press(self, _e: Any) -> None:
+            self._pressed = True
+            self.redraw()
+
+        def _on_release(self, event: Any) -> None:
+            was_pressed = self._pressed
+            self._pressed = False
+            self.redraw()
+            if was_pressed and 0 <= event.x <= self.winfo_width() and 0 <= event.y <= self.winfo_height():
+                self._invoke()
+
+        def _on_focus_in(self, _e: Any) -> None:
+            self._focused = True
+            self.redraw()
+
+        def _on_focus_out(self, _e: Any) -> None:
+            self._focused = False
+            self.redraw()
+
+        def _invoke(self) -> None:
+            if callable(self._command):
+                self._command()
+
+        def set_appearance(
+            self,
+            *,
+            title: str | None = None,
+            subtitle: str | None = None,
+            icon: Any = None,
+            icon_bg: str | None = None,
+            bg: str | None = None,
+            hover_bg: str | None = None,
+            press_bg: str | None = None,
+            fg: str | None = None,
+            sub_fg: str | None = None,
+            border: str | None = None,
+            hover_border: str | None = None,
+        ) -> None:
+            if title is not None:
+                self._title = title
+            if subtitle is not None:
+                self._subtitle = subtitle
+            if icon is not None:
+                self._icon = icon
+            if icon_bg is not None:
+                self._icon_bg = icon_bg
+            if bg is not None:
+                self._bg = bg
+            if hover_bg is not None:
+                self._hover_bg = hover_bg
+            if press_bg is not None:
+                self._press_bg = press_bg
+            if fg is not None:
+                self._fg = fg
+            if sub_fg is not None:
+                self._sub_fg = sub_fg
+            if border is not None:
+                self._border = border
+            if hover_border is not None:
+                self._hover_border = hover_border
+            self.redraw()
+
+        def redraw(self) -> None:
+            w = self.winfo_width()
+            h = self.winfo_height()
+            if w <= 4 or h <= 4:
+                return
+            self.delete("all")
+            if self._pressed:
+                fill = self._press_bg
+            elif self._hovered:
+                fill = self._hover_bg
+            else:
+                fill = self._bg
+
+            if self._focused:
+                outline = self._focus_ring
+                ow = 2
+            else:
+                outline = self._hover_border if self._hovered else self._border
+                ow = 1 if outline else 0
+
+            pad = 1.5 if ow >= 2 else 1.0
+            _draw_rounded_rect(
+                self,
+                pad,
+                pad,
+                w - pad,
+                h - pad,
+                self._radius,
+                fill=fill,
+                outline=outline,
+                width=ow,
+            )
+
+            cy = h / 2.0
+            if self._align == "center":
+                if self._icon is not None:
+                    # Đo rộng text để căn giữa icon + chữ cân đối
+                    tid = self.create_text(0, -100, text=self._title, font=self._title_font, anchor="w")
+                    bbox = self.bbox(tid)
+                    self.delete(tid)
+                    text_w = (bbox[2] - bbox[0]) if bbox else 60
+                    iw = self._icon.width()
+                    gap = 6
+                    start_x = (w - (iw + gap + text_w)) / 2.0
+                    self.create_image(start_x + iw / 2.0, cy, image=self._icon)
+                    self.create_text(start_x + iw + gap, cy, text=self._title, font=self._title_font, fill=self._fg, anchor="w")
+                else:
+                    self.create_text(w / 2.0, cy, text=self._title, font=self._title_font, fill=self._fg, anchor="center")
+                return
+
+            x = 12.0
+            if self._icon is not None:
+                if self._icon_bg:
+                    badge_sz = min(32.0, h - 16.0)
+                    bx1 = x
+                    by1 = cy - badge_sz / 2.0
+                    _draw_rounded_rect(
+                        self,
+                        bx1,
+                        by1,
+                        bx1 + badge_sz,
+                        by1 + badge_sz,
+                        max(7, int(badge_sz * 0.28)),
+                        fill=self._icon_bg,
+                        outline="",
+                        width=0,
+                    )
+                    self.create_image(bx1 + badge_sz / 2.0, cy, image=self._icon)
+                    x = bx1 + badge_sz + 10.0
+                else:
+                    iw = self._icon.width()
+                    self.create_image(x + iw / 2.0, cy, image=self._icon)
+                    x += iw + 9.0
+
+            if self._subtitle:
+                self.create_text(x, cy - 8.0, text=self._title, font=self._title_font, fill=self._fg, anchor="w")
+                self.create_text(x, cy + 9.0, text=self._subtitle, font=self._sub_font, fill=self._sub_fg, anchor="w")
+            else:
+                self.create_text(x, cy, text=self._title, font=self._title_font, fill=self._fg, anchor="w")
+
+    _MODERN_BUTTON_CLS = _ModernButton
+    return _ModernButton
+
+
 class KidGuardDesktopApp:
     """Cửa sổ Điều khiển All-in-One trên Desktop + biểu tượng khay hệ thống luôn hiển thị (NT1)."""
 
@@ -457,10 +944,25 @@ class KidGuardDesktopApp:
         self._current_state = "active"
         self._latest_status: dict[str, Any] | None = None
         self._shutting_down = False
+        self._icon_refs: list[Any] = []
+        self._lan_ip = _detect_lan_ip()
+        self._copy_reset_job: Any = None
 
-        self._status_var: Any = None
-        self._detail_var: Any = None
-        self._pair_badge_var: Any = None
+        self._hero_canvas: Any = None
+        self._chip_canvases: list[Any] = []
+        self._copy_btn: Any = None
+        self._enroll_btn: Any = None
+        self._hero_state: dict[str, Any] = {
+            "timer_text": "Đang kết nối...",
+            "timer_color": "#34D399",
+            "detail_text": "Chờ tín hiệu từ OGK-Agent",
+            "pill_text": "Đang nối",
+            "pill_color": "#FBBF24",
+            "pill_bg": "#332712",
+            "progress": 0.0,
+            "bar_color": "#34D399",
+        }
+        self._pair_chip_state: tuple[str, str] = ("Đang nối", "#FBBF24")
 
         self.controller = TrayController(
             self.ipc_client,
@@ -472,6 +974,14 @@ class KidGuardDesktopApp:
             on_request_feedback=lambda fb: self._ui_queue.put(("request_feedback", fb)),
             on_connection_change=lambda ok, msg: self._ui_queue.put(("connection", (ok, msg))),
         )
+
+    def _theme(self) -> dict[str, str]:
+        return DESKTOP_THEMES["dark" if get_theme_name() == "dark" else "light"]
+
+    def _vec_icon(self, kind: str, size: int, color: str, *, accent: str | None = None) -> Any:
+        ico = _render_vector_icon(kind, size, color, accent=accent)
+        self._icon_refs.append(ico)
+        return ico
 
     def _notify_balloon(self, title: str, message: str) -> None:
         if self._icon is None:
@@ -533,250 +1043,433 @@ class KidGuardDesktopApp:
     def _build_main_window(self) -> None:
         import tkinter as tk
 
+        t = self._theme()
+        is_dark = get_theme_name() == "dark"
+        ModernButton = _get_modern_button_cls()
+        self._icon_refs.clear()
+        self._chip_canvases = []
+        if self._copy_reset_job is not None and self._root is not None:
+            try:
+                self._root.after_cancel(self._copy_reset_job)
+            except Exception:
+                pass
+            self._copy_reset_job = None
+
         root = self._root
         for child in root.winfo_children():
             if not isinstance(child, tk.Toplevel):
                 child.destroy()
 
+        screen_h = root.winfo_screenheight()
+        win_w = 460
+        win_h = min(678, max(640, screen_h - 80))
+
         root.title("KidGuard · All-in-One")
-        root.configure(bg=PALETTE["bg"])
+        root.configure(bg=t["bg"])
         root.resizable(False, False)
         self._apply_window_icon()
-        _center_window(root, 420, 610)
+        _center_window(root, win_w, win_h)
+        _apply_windows_titlebar_theme(root, is_dark)
         # Bấm X chỉ thu gọn xuống khay hệ thống để đảm bảo biểu tượng luôn hiện (NT1)
         root.protocol("WM_DELETE_WINDOW", self._minimize_to_tray)
 
-        if self._status_var is None:
-            self._status_var = tk.StringVar(value="Đang kết nối...")
-        if self._detail_var is None:
-            self._detail_var = tk.StringVar(value="Chờ tín hiệu từ OGK-Agent")
-        if self._pair_badge_var is None:
-            self._pair_badge_var = tk.StringVar(value="Chưa ghép đôi")
-
         # --- Header ---
-        header = tk.Frame(root, bg=PALETTE["bg"], padx=20, pady=14)
+        header = tk.Frame(root, bg=t["bg"], padx=20, pady=10)
         header.pack(fill="x")
-        title_box = tk.Frame(header, bg=PALETTE["bg"])
+
+        brand = tk.Frame(header, bg=t["bg"])
+        brand.pack(side="left")
+        shield_ico = self._vec_icon("shield", 34, t["primary"], accent="#0284C7" if is_dark else "#1D4ED8")
+        tk.Label(brand, image=shield_ico, bg=t["bg"], bd=0).pack(side="left", padx=(0, 10))
+        title_box = tk.Frame(brand, bg=t["bg"])
         title_box.pack(side="left")
         tk.Label(
             title_box,
-            text="🛡️ KidGuard",
-            font=("Segoe UI", 14, "bold"),
-            fg=PALETTE["text"],
-            bg=PALETTE["bg"],
+            text="KidGuard",
+            font=("Segoe UI", 15, "bold"),
+            fg=t["text"],
+            bg=t["bg"],
         ).pack(anchor="w")
         tk.Label(
             title_box,
-            text="All-in-One · Công cụ đồng hành minh bạch",
+            text="Đồng hành minh bạch · NT1",
             font=("Segoe UI", 8),
-            fg=PALETTE["muted"],
-            bg=PALETTE["bg"],
+            fg=t["muted"],
+            bg=t["bg"],
         ).pack(anchor="w")
 
-        theme_lbl = "☀️ Sáng" if get_theme_name() == "dark" else "🌙 Tối"
-        tk.Button(
+        theme_icon = self._vec_icon("sun" if is_dark else "moon", 14, t["text"])
+        theme_btn = ModernButton(
             header,
-            text=theme_lbl,
+            title="Sáng" if is_dark else "Tối",
             command=self._toggle_theme,
-            bg=PALETTE["tile"],
-            fg=PALETTE["text"],
-            activebackground=PALETTE["primary"],
-            activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            padx=10,
-            pady=5,
-            font=("Segoe UI", 8, "bold"),
-            cursor="hand2",
-        ).pack(side="right")
+            icon=theme_icon,
+            bg=t["surface"],
+            hover_bg=t["surface_hover"],
+            press_bg=t["surface_press"],
+            fg=t["text"],
+            border=t["border"],
+            hover_border=t["border_hover"],
+            focus_ring=t["focus_ring"],
+            radius=15,
+            height=30,
+            width=82,
+            align="center",
+            title_font=("Segoe UI", 8, "bold"),
+            parent_bg=t["bg"],
+        )
+        theme_btn.pack(side="right", pady=2)
 
-        body = tk.Frame(root, bg=PALETTE["bg"], padx=20)
+        body = tk.Frame(root, bg=t["bg"], padx=20)
         body.pack(fill="both", expand=True)
 
+        # --- Hero Quota Card (bo góc + thanh tiến độ + status pill) ---
+        hero_cv = tk.Canvas(
+            body,
+            height=122,
+            bg=t["bg"],
+            highlightthickness=0,
+            bd=0,
+        )
+        hero_cv.pack(fill="x", pady=(0, 8))
+        hero_cv.bind("<Configure>", lambda _e: self._draw_hero_card())
+        self._hero_canvas = hero_cv
+
         # --- Dải 3 thẻ trạng thái trực tiếp ---
-        status_row = tk.Frame(body, bg=PALETTE["bg"])
+        status_row = tk.Frame(body, bg=t["bg"])
         status_row.pack(fill="x", pady=(0, 10))
         for col in range(3):
             status_row.columnconfigure(col, weight=1, uniform="st")
 
-        srv_lbl = f":{self.backend.server_port}" + (" (Sẵn có)" if self.backend.server_mode == "external" else " (TLS)")
+        srv_lbl = f":{self.backend.server_port} " + ("Sẵn có" if self.backend.server_mode == "external" else "TLS")
         agt_lbl = "Win Service" if self.backend.agent_mode == "service" else "Cục bộ"
 
-        self._make_status_chip(status_row, 0, "SERVER HTTPS", srv_lbl, PALETTE["success"])
-        self._make_status_chip(status_row, 1, "AGENT", agt_lbl, PALETTE["primary"])
+        self._make_status_chip(status_row, 0, "SERVER HTTPS", srv_lbl, t["success"])
+        self._make_status_chip(status_row, 1, "AGENT", agt_lbl, t["accent"])
+        self._make_status_chip(status_row, 2, "THIẾT BỊ", self._pair_chip_state[0], self._pair_chip_state[1])
 
-        pair_card = tk.Frame(
-            status_row,
-            bg=PALETTE["card"],
-            highlightbackground=PALETTE["border"],
-            highlightthickness=1,
-            padx=8,
-            pady=7,
-        )
-        pair_card.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
-        tk.Label(pair_card, text="THIẾT BỊ", font=("Segoe UI", 7, "bold"), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
-        tk.Label(pair_card, textvariable=self._pair_badge_var, font=("Segoe UI", 9, "bold"), fg=PALETTE["warning"], bg=PALETTE["card"]).pack(anchor="w")
-
-        # --- Thẻ Hero thời gian còn lại ---
-        hero = tk.Frame(
-            body,
-            bg=PALETTE["card"],
-            highlightbackground=PALETTE["border"],
-            highlightthickness=1,
-            padx=16,
-            pady=13,
-        )
-        hero.pack(fill="x", pady=(0, 12))
-        tk.Label(hero, text="CÒN LẠI HÔM NAY", font=("Segoe UI", 8, "bold"), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
-        tk.Label(hero, textvariable=self._status_var, font=("Segoe UI", 21, "bold"), fg=PALETTE["success"], bg=PALETTE["card"]).pack(anchor="w", pady=(2, 2))
+        # --- Nhóm Quản lý & Minh bạch trên Web ---
         tk.Label(
-            hero,
-            textvariable=self._detail_var,
-            font=("Segoe UI", 9),
-            fg=PALETTE["muted"],
-            bg=PALETTE["card"],
-            wraplength=340,
-            justify="left",
-        ).pack(anchor="w")
-
-        # --- Nhóm mở nhanh Web ---
-        tk.Label(body, text="TRÌNH DUYỆT QUẢN LÝ & MINH BẠCH", font=("Segoe UI", 7, "bold"), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w", pady=(0, 5))
-
-        tk.Button(
             body,
-            text="🌐  Mở Dashboard Phụ huynh",
+            text="QUẢN LÝ & MINH BẠCH TRÊN WEB",
+            font=("Segoe UI", 7, "bold"),
+            fg=t["muted"],
+            bg=t["bg"],
+        ).pack(anchor="w", pady=(0, 4))
+
+        globe_ico = self._vec_icon("globe", 18, "#FFFFFF")
+        ModernButton(
+            body,
+            title="Mở Dashboard Phụ huynh",
+            subtitle="Lịch 7×48, lệnh khẩn < 5s & báo cáo",
             command=lambda: self._ui_queue.put(("open_parent_web", None)),
-            bg=PALETTE["primary_dark"],
-            fg="#FFFFFF",
-            activebackground=PALETTE["primary"],
-            activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            pady=10,
-            font=("Segoe UI", 10, "bold"),
-            cursor="hand2",
-        ).pack(fill="x", pady=(0, 6))
+            icon=globe_ico,
+            icon_bg=t["primary_badge"],
+            bg=t["primary"],
+            hover_bg=t["primary_hover"],
+            press_bg=t["primary_press"],
+            fg=t["on_primary"],
+            sub_fg=t["on_primary_sub"],
+            border="",
+            hover_border="",
+            focus_ring=t["focus_ring"],
+            radius=12,
+            height=50,
+            title_font=("Segoe UI", 10, "bold"),
+            sub_font=("Segoe UI", 8),
+            parent_bg=t["bg"],
+        ).pack(fill="x", pady=(0, 5))
 
-        tk.Button(
+        child_ico = self._vec_icon("child", 18, t["success"])
+        ModernButton(
             body,
-            text="🌟  Mở Giao diện Trẻ (Cửa sổ Ẩn danh)",
+            title="Mở Giao diện Trẻ (Ẩn danh)",
+            subtitle="Chỉ xem báo cáo NT5 · không đè phiên phụ huynh",
             command=lambda: self._ui_queue.put(("open_child_web", None)),
-            bg=PALETTE["card"],
-            fg=PALETTE["text"],
-            activebackground=PALETTE["tile"],
-            activeforeground=PALETTE["primary"],
-            relief="flat",
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
-            pady=8,
-            font=("Segoe UI", 9, "bold"),
-            cursor="hand2",
-        ).pack(fill="x", pady=(0, 12))
+            icon=child_ico,
+            icon_bg=t["success_bg"],
+            bg=t["surface"],
+            hover_bg=t["surface_hover"],
+            press_bg=t["surface_press"],
+            fg=t["text"],
+            sub_fg=t["muted"],
+            border=t["border"],
+            hover_border=t["border_hover"],
+            focus_ring=t["focus_ring"],
+            radius=12,
+            height=46,
+            title_font=("Segoe UI", 9, "bold"),
+            sub_font=("Segoe UI", 8),
+            parent_bg=t["bg"],
+        ).pack(fill="x", pady=(0, 5))
 
-        # --- Nhóm công cụ máy trẻ (Lưới 2x2) ---
-        tk.Label(body, text="BẢNG ĐIỀU KHIỂN DÀNH CHO TRẺ (NT1–NT5)", font=("Segoe UI", 7, "bold"), fg=PALETTE["muted"], bg=PALETTE["bg"]).pack(anchor="w", pady=(0, 4))
+        # --- Thanh sao chép URL LAN cho Máy 2 ---
+        lan_url = f"https://{self._lan_ip}:{self.backend.server_port}"
+        lan_cv = tk.Canvas(body, height=34, bg=t["bg"], highlightthickness=0, bd=0)
+        lan_cv.pack(fill="x", pady=(0, 10))
+        lan_cv.bind(
+            "<Configure>",
+            lambda _e, c=lan_cv, u=lan_url: self._draw_lan_bar(c, u),
+        )
 
-        grid = tk.Frame(body, bg=PALETTE["bg"])
+        copy_ico = self._vec_icon("copy", 13, t["accent"], accent=t["surface"])
+        self._copy_btn = ModernButton(
+            lan_cv,
+            title="Sao chép",
+            command=self._copy_lan_url,
+            icon=copy_ico,
+            bg=t["surface"],
+            hover_bg=t["surface_hover"],
+            press_bg=t["surface_press"],
+            fg=t["accent"],
+            border=t["border"],
+            hover_border=t["accent"],
+            focus_ring=t["focus_ring"],
+            radius=8,
+            height=24,
+            width=88,
+            align="center",
+            title_font=("Segoe UI", 8, "bold"),
+            parent_bg=t["surface_alt"],
+        )
+
+        # --- Bảng điều khiển trẻ em 2x2 ---
+        tk.Label(
+            body,
+            text="BẢNG ĐIỀU KHIỂN DÀNH CHO TRẺ (NT1–NT5)",
+            font=("Segoe UI", 7, "bold"),
+            fg=t["muted"],
+            bg=t["bg"],
+        ).pack(anchor="w", pady=(0, 4))
+
+        grid = tk.Frame(body, bg=t["bg"])
         grid.pack(fill="x")
         grid.columnconfigure(0, weight=1, uniform="tile")
         grid.columnconfigure(1, weight=1, uniform="tile")
 
         tiles = [
-            ("🕒  Thời gian", "open_time", None, 0, 0),
-            ("📊  Hôm nay em dùng gì", "open_transparency", None, 0, 1),
-            ("🙋  Xin thêm giờ", "open_extra_time", None, 1, 0),
-            ("📢  Báo chặn nhầm", "open_false_positive", "", 1, 1),
+            ("clock", t["accent"], t["accent_bg"], "Thời gian", "Hạn mức & khung giờ", "open_time", None, 0, 0),
+            ("chart", t["success"], t["success_bg"], "Hôm nay dùng gì", "Biểu đồ & nhật ký NT5", "open_transparency", None, 0, 1),
+            ("plus_clock", t["warning"], t["warning_bg"], "Xin thêm giờ", "Gửi yêu cầu phụ huynh", "open_extra_time", None, 1, 0),
+            ("flag", t["danger"], t["danger_bg"], "Báo chặn nhầm", "Nhờ mở lại trang học", "open_false_positive", "", 1, 1),
         ]
-        for lbl, act, arg, r, c in tiles:
-            btn = tk.Button(
+        for ik, ic, ibg, lbl, sub, act, arg, r, c in tiles:
+            ico = self._vec_icon(ik, 17, ic)
+            btn = ModernButton(
                 grid,
-                text=lbl,
+                title=lbl,
+                subtitle=sub,
                 command=lambda a=act, p=arg: self._ui_queue.put((a, p)),
-                bg=PALETTE["card"],
-                fg=PALETTE["text"],
-                activebackground=PALETTE["tile"],
-                activeforeground=PALETTE["primary"],
-                relief="flat",
-                bd=0,
-                highlightthickness=1,
-                highlightbackground=PALETTE["border"],
-                font=("Segoe UI", 9, "bold"),
-                pady=11,
-                cursor="hand2",
+                icon=ico,
+                icon_bg=ibg,
+                bg=t["surface"],
+                hover_bg=t["surface_hover"],
+                press_bg=t["surface_press"],
+                fg=t["text"],
+                sub_fg=t["muted"],
+                border=t["border"],
+                hover_border=t["border_hover"],
+                focus_ring=t["focus_ring"],
+                radius=12,
+                height=54,
+                title_font=("Segoe UI", 9, "bold"),
+                sub_font=("Segoe UI", 7),
+                parent_bg=t["bg"],
             )
-            btn.grid(row=r, column=c, sticky="nsew", padx=(0 if c == 0 else 4, 4 if c == 0 else 0), pady=4)
+            btn.grid(row=r, column=c, sticky="nsew", padx=(0 if c == 0 else 4, 4 if c == 0 else 0), pady=3)
 
-        tk.Button(
+        # --- Nút ghép đôi thiết bị ---
+        link_ico = self._vec_icon("link", 16, t["accent"])
+        self._enroll_btn = ModernButton(
             body,
-            text="🔗  Ghép đôi thiết bị (nhập mã 8 ký tự)",
+            title="Ghép đôi thiết bị (nhập mã 8 ký tự)",
             command=lambda: self._ui_queue.put(("open_enroll", None)),
-            bg=PALETTE["tile"],
-            fg=PALETTE["primary"],
-            activebackground=PALETTE["primary"],
-            activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
-            pady=8,
-            font=("Segoe UI", 9, "bold"),
-            cursor="hand2",
-        ).pack(fill="x", pady=(8, 12))
+            icon=link_ico,
+            bg=t["accent_bg"],
+            hover_bg=t["surface_hover"],
+            press_bg=t["surface_press"],
+            fg=t["accent"],
+            border=t["accent"],
+            hover_border=t["border_hover"],
+            focus_ring=t["focus_ring"],
+            radius=11,
+            height=40,
+            align="center",
+            title_font=("Segoe UI", 9, "bold"),
+            parent_bg=t["bg"],
+        )
+        self._enroll_btn.pack(fill="x", pady=(6, 8))
 
         # --- Footer ---
-        footer = tk.Frame(body, bg=PALETTE["bg"])
-        footer.pack(fill="x")
+        footer = tk.Frame(body, bg=t["bg"])
+        footer.pack(fill="x", pady=(0, 10))
         footer.columnconfigure(0, weight=1, uniform="ft")
         footer.columnconfigure(1, weight=1, uniform="ft")
 
-        tk.Button(
+        min_ico = self._vec_icon("minimize", 14, t["text_secondary"])
+        ModernButton(
             footer,
-            text="Thu gọn xuống khay",
+            title="Thu gọn xuống khay",
             command=self._minimize_to_tray,
-            bg=PALETTE["tile"],
-            fg=PALETTE["muted"],
-            relief="flat",
-            bd=0,
-            pady=7,
-            font=("Segoe UI", 8, "bold"),
-            cursor="hand2",
+            icon=min_ico,
+            bg=t["surface_alt"],
+            hover_bg=t["surface_hover"],
+            press_bg=t["surface_press"],
+            fg=t["text_secondary"],
+            border=t["border"],
+            hover_border=t["border_hover"],
+            focus_ring=t["focus_ring"],
+            radius=10,
+            height=36,
+            align="center",
+            title_font=("Segoe UI", 8, "bold"),
+            parent_bg=t["bg"],
         ).grid(row=0, column=0, sticky="nsew", padx=(0, 4))
 
-        tk.Button(
+        pwr_ico = self._vec_icon("power", 14, "#FFFFFF")
+        ModernButton(
             footer,
-            text="⏻  Tắt KidGuard",
+            title="Tắt KidGuard",
             command=lambda: self._ui_queue.put(("quit", None)),
-            bg=PALETTE["danger"],
+            icon=pwr_ico,
+            bg=t["danger_fill"],
+            hover_bg=t["danger_hover"],
+            press_bg=t["danger_press"],
             fg="#FFFFFF",
-            activebackground="#DC2626",
-            activeforeground="#FFFFFF",
-            relief="flat",
-            bd=0,
-            pady=7,
-            font=("Segoe UI", 8, "bold"),
-            cursor="hand2",
+            border="",
+            hover_border="",
+            focus_ring=t["focus_ring"],
+            radius=10,
+            height=36,
+            align="center",
+            title_font=("Segoe UI", 8, "bold"),
+            parent_bg=t["bg"],
         ).grid(row=0, column=1, sticky="nsew", padx=(4, 0))
 
         self._update_labels()
         root.deiconify()
         root.lift()
 
+    def _draw_lan_bar(self, canvas: Any, url: str) -> None:
+        if canvas is None or not canvas.winfo_exists():
+            return
+        w = canvas.winfo_width()
+        h = canvas.winfo_height()
+        if w <= 10 or h <= 10:
+            return
+        t = self._theme()
+        canvas.delete("all")
+        _draw_rounded_rect(canvas, 1, 1, w - 1, h - 1, 10, fill=t["surface_alt"], outline=t["border"], width=1)
+        canvas.create_text(12, h / 2.0, text="Máy 2 (LAN):", font=("Segoe UI", 8, "bold"), fill=t["muted"], anchor="w")
+        canvas.create_text(86, h / 2.0, text=url, font=("Consolas", 8, "bold"), fill=t["text_secondary"], anchor="w")
+        if self._copy_btn is not None and self._copy_btn.winfo_exists():
+            canvas.create_window(w - 6, h / 2.0, window=self._copy_btn, anchor="e")
+
+    def _copy_lan_url(self) -> None:
+        if self._root is None:
+            return
+        url = f"https://{self._lan_ip}:{self.backend.server_port}"
+        try:
+            self._root.clipboard_clear()
+            self._root.clipboard_append(url)
+            self._root.update_idletasks()
+        except Exception:
+            pass
+        t = self._theme()
+        if self._copy_btn is not None and self._copy_btn.winfo_exists():
+            chk_ico = self._vec_icon("check", 13, t["success"])
+            self._copy_btn.set_appearance(title="Đã chép", icon=chk_ico, fg=t["success"], border=t["success"])
+        if self._copy_reset_job is not None:
+            try:
+                self._root.after_cancel(self._copy_reset_job)
+            except Exception:
+                pass
+        self._copy_reset_job = self._root.after(2000, self._reset_copy_btn)
+
+    def _reset_copy_btn(self) -> None:
+        self._copy_reset_job = None
+        if self._copy_btn is None or not self._copy_btn.winfo_exists():
+            return
+        t = self._theme()
+        cpy_ico = self._vec_icon("copy", 13, t["accent"], accent=t["surface"])
+        self._copy_btn.set_appearance(title="Sao chép", icon=cpy_ico, fg=t["accent"], border=t["border"])
+
+    def _draw_hero_card(self) -> None:
+        cv = self._hero_canvas
+        if cv is None or not cv.winfo_exists():
+            return
+        w = cv.winfo_width()
+        h = cv.winfo_height()
+        if w <= 10 or h <= 10:
+            return
+        t = self._theme()
+        hs = self._hero_state
+        cv.delete("all")
+
+        _draw_rounded_rect(cv, 1, 1, w - 1, h - 1, 16, fill=t["surface"], outline=t["border"], width=1)
+        # Nhãn nhỏ phía trên
+        cv.create_text(16, 22, text="THỜI GIAN CÒN LẠI HÔM NAY", font=("Segoe UI", 7, "bold"), fill=t["muted"], anchor="w")
+
+        # Status pill badge ở góc trên phải
+        pill_text = f"● {hs['pill_text']}"
+        tid = cv.create_text(0, -100, text=pill_text, font=("Segoe UI", 7, "bold"), anchor="w")
+        bbox = cv.bbox(tid)
+        cv.delete(tid)
+        pw = ((bbox[2] - bbox[0]) if bbox else 60) + 16
+        ph = 20
+        px2 = w - 14
+        px1 = px2 - pw
+        _draw_rounded_rect(cv, px1, 12, px2, 12 + ph, 10, fill=hs["pill_bg"], outline="", width=0)
+        cv.create_text((px1 + px2) / 2.0, 12 + ph / 2.0, text=pill_text, font=("Segoe UI", 7, "bold"), fill=hs["pill_color"], anchor="center")
+
+        # Đồng hồ đếm lớn
+        cv.create_text(16, 56, text=hs["timer_text"], font=("Segoe UI", 22, "bold"), fill=hs["timer_color"], anchor="w")
+
+        # Thanh tiến độ bo tròn
+        bx1, bx2, by1, by2 = 16, w - 16, 80, 88
+        _draw_rounded_rect(cv, bx1, by1, bx2, by2, 4, fill=t["track"], outline="", width=0)
+        ratio = max(0.0, min(1.0, float(hs["progress"])))
+        if ratio > 0.01:
+            fw = max(8.0, (bx2 - bx1) * ratio)
+            _draw_rounded_rect(cv, bx1, by1, bx1 + fw, by2, 4, fill=hs["bar_color"], outline="", width=0)
+
+        # Dòng mô tả chi tiết
+        cv.create_text(
+            16,
+            96,
+            text=hs["detail_text"],
+            font=("Segoe UI", 8),
+            fill=t["muted"],
+            anchor="nw",
+            width=max(200, w - 32),
+        )
+
     def _make_status_chip(self, parent: Any, col: int, label: str, value: str, color: str) -> None:
         import tkinter as tk
 
-        card = tk.Frame(
-            parent,
-            bg=PALETTE["card"],
-            highlightbackground=PALETTE["border"],
-            highlightthickness=1,
-            padx=8,
-            pady=7,
-        )
-        padx = (0, 4) if col == 0 else (4, 4)
-        card.grid(row=0, column=col, sticky="nsew", padx=padx)
-        tk.Label(card, text=label, font=("Segoe UI", 7, "bold"), fg=PALETTE["muted"], bg=PALETTE["card"]).pack(anchor="w")
-        tk.Label(card, text=f"● {value}", font=("Segoe UI", 9, "bold"), fg=color, bg=PALETTE["card"]).pack(anchor="w")
+        t = self._theme()
+        cv = tk.Canvas(parent, height=48, bg=t["bg"], highlightthickness=0, bd=0)
+        padx = (0, 4) if col == 0 else ((4, 4) if col == 1 else (4, 0))
+        cv.grid(row=0, column=col, sticky="nsew", padx=padx)
+        data = {"label": label, "value": value, "color": color}
+        cv._chip_data = data  # type: ignore[attr-defined]
+        cv.bind("<Configure>", lambda _e, c=cv: self._draw_status_chip(c))
+        self._chip_canvases.append(cv)
+
+    def _draw_status_chip(self, cv: Any) -> None:
+        if cv is None or not cv.winfo_exists():
+            return
+        w = cv.winfo_width()
+        h = cv.winfo_height()
+        if w <= 6 or h <= 6:
+            return
+        t = self._theme()
+        d = cv._chip_data
+        cv.delete("all")
+        _draw_rounded_rect(cv, 1, 1, w - 1, h - 1, 11, fill=t["surface"], outline=t["border"], width=1)
+        cv.create_text(10, 15, text=d["label"], font=("Segoe UI", 7, "bold"), fill=t["muted"], anchor="w")
+        cv.create_oval(10, 29, 17, 36, fill=d["color"], outline="")
+        cv.create_text(22, 32.5, text=d["value"], font=("Segoe UI", 8, "bold"), fill=t["text"], anchor="w")
 
     def _toggle_theme(self) -> None:
         toggle_theme_name()
@@ -791,36 +1484,110 @@ class KidGuardDesktopApp:
             )
 
     def _update_labels(self) -> None:
-        if self._status_var is None or self._detail_var is None or self._pair_badge_var is None:
-            return
+        t = self._theme()
         st = self._latest_status
-        if not st:
-            self._status_var.set("Đang kết nối...")
-            self._detail_var.set("Chờ tín hiệu từ OGK-Agent")
-            self._pair_badge_var.set("● Đang nối")
-            return
-        if not st.get("paired"):
-            self._status_var.set("Chưa ghép đôi")
-            self._detail_var.set(
-                "Bước 1: Mở Dashboard Phụ huynh tạo mã 8 ký tự. "
-                "Bước 2: Bấm 'Ghép đôi thiết bị' bên dưới."
-            )
-            self._pair_badge_var.set("● Chưa ghép")
-            return
+        paired = False
 
-        self._pair_badge_var.set("● Đã ghép")
-        tinfo = st.get("time") or {}
-        windows = ", ".join(tinfo.get("today_allowed_windows") or ["07:00 - 21:00"])
-        if tinfo.get("locked"):
-            self._status_var.set("Đang tạm khóa")
-            self._detail_var.set(str(tinfo.get("lock_reason") or "Đã hết hạn mức hôm nay"))
-        elif tinfo.get("in_grace_period"):
-            sec = int(round(float(tinfo.get("grace_remaining_sec") or 0)))
-            self._status_var.set(f"Ân hạn {sec}s")
-            self._detail_var.set("Hãy lưu bài ngay trước khi máy tạm khóa")
+        if not st:
+            self._hero_state = {
+                "timer_text": "Đang kết nối...",
+                "timer_color": t["text"],
+                "detail_text": "Chờ tín hiệu từ OGK-Agent cục bộ",
+                "pill_text": "Đang nối",
+                "pill_color": t["warning"],
+                "pill_bg": t["warning_bg"],
+                "progress": 0.0,
+                "bar_color": t["warning"],
+            }
+            self._pair_chip_state = ("Đang nối", t["warning"])
+        elif not st.get("paired"):
+            self._hero_state = {
+                "timer_text": "Chưa ghép đôi",
+                "timer_color": t["warning"],
+                "detail_text": "Mở Dashboard Phụ huynh tạo mã 8 ký tự, rồi bấm 'Ghép đôi thiết bị' bên dưới.",
+                "pill_text": "Chưa ghép",
+                "pill_color": t["warning"],
+                "pill_bg": t["warning_bg"],
+                "progress": 0.0,
+                "bar_color": t["warning"],
+            }
+            self._pair_chip_state = ("Chưa ghép", t["warning"])
         else:
-            self._status_var.set(format_duration_vi(tinfo.get("remaining_sec")))
-            self._detail_var.set(f"Khung giờ cho phép hôm nay: {windows}")
+            paired = True
+            self._pair_chip_state = ("Đã ghép", t["success"])
+            tinfo = st.get("time") or {}
+            windows = ", ".join(tinfo.get("today_allowed_windows") or ["07:00 - 21:00"])
+            if tinfo.get("locked"):
+                self._hero_state = {
+                    "timer_text": "Đang tạm khóa",
+                    "timer_color": t["danger"],
+                    "detail_text": str(tinfo.get("lock_reason") or "Đã hết hạn mức hôm nay"),
+                    "pill_text": "Tạm khóa",
+                    "pill_color": t["danger"],
+                    "pill_bg": t["danger_bg"],
+                    "progress": 0.0,
+                    "bar_color": t["danger"],
+                }
+            elif tinfo.get("in_grace_period"):
+                sec = int(round(float(tinfo.get("grace_remaining_sec") or 0)))
+                self._hero_state = {
+                    "timer_text": f"Ân hạn {sec}s",
+                    "timer_color": t["warning"],
+                    "detail_text": "Hãy lưu bài ngay trước khi máy tạm khóa (F1)",
+                    "pill_text": "Ân hạn",
+                    "pill_color": t["warning"],
+                    "pill_bg": t["warning_bg"],
+                    "progress": max(0.0, min(1.0, sec / 60.0)),
+                    "bar_color": t["warning"],
+                }
+            else:
+                rem_sec = float(tinfo.get("remaining_sec") or 0.0)
+                lim_sec = max(1.0, float(tinfo.get("limit_sec") or 0.0))
+                ratio = max(0.0, min(1.0, rem_sec / lim_sec)) if tinfo.get("limit_sec") else 1.0
+                bar_col = t["success"] if ratio > 0.25 else (t["warning"] if ratio > 0.1 else t["danger"])
+                self._hero_state = {
+                    "timer_text": format_duration_vi(rem_sec),
+                    "timer_color": bar_col,
+                    "detail_text": f"Khung giờ hôm nay: {windows}",
+                    "pill_text": "Đang bảo vệ",
+                    "pill_color": t["success"],
+                    "pill_bg": t["success_bg"],
+                    "progress": ratio,
+                    "bar_color": bar_col,
+                }
+
+        self._draw_hero_card()
+        if len(self._chip_canvases) >= 3:
+            chip = self._chip_canvases[2]
+            if chip.winfo_exists():
+                chip._chip_data = {"label": "THIẾT BỊ", "value": self._pair_chip_state[0], "color": self._pair_chip_state[1]}
+                self._draw_status_chip(chip)
+
+        if self._enroll_btn is not None and self._enroll_btn.winfo_exists():
+            if paired:
+                link_ico = self._vec_icon("link", 16, t["text_secondary"])
+                self._enroll_btn.set_appearance(
+                    title="Đổi / ghép đôi thiết bị khác",
+                    icon=link_ico,
+                    bg=t["surface_alt"],
+                    hover_bg=t["surface_hover"],
+                    press_bg=t["surface_press"],
+                    fg=t["text_secondary"],
+                    border=t["border"],
+                    hover_border=t["border_hover"],
+                )
+            else:
+                link_ico = self._vec_icon("link", 16, t["accent"])
+                self._enroll_btn.set_appearance(
+                    title="Ghép đôi thiết bị (nhập mã 8 ký tự)",
+                    icon=link_ico,
+                    bg=t["accent_bg"],
+                    hover_bg=t["surface_hover"],
+                    press_bg=t["surface_press"],
+                    fg=t["accent"],
+                    border=t["accent"],
+                    hover_border=t["border_hover"],
+                )
 
     def _process_ui_queue(self) -> None:
         if self._root is None or self._shutting_down:
@@ -843,8 +1610,9 @@ class KidGuardDesktopApp:
 
             elif action == "connection":
                 ok, _msg = payload
-                if not ok and self._detail_var is not None:
-                    self._detail_var.set("Đang thử kết nối lại tới OGK-Agent...")
+                if not ok:
+                    self._hero_state["detail_text"] = "Đang thử kết nối lại tới OGK-Agent..."
+                    self._draw_hero_card()
 
             elif action == "show_window":
                 self._root.deiconify()
@@ -923,6 +1691,7 @@ class KidGuardDesktopApp:
         self._notify_balloon(fmt["title"], fmt["reason"])
 
     def run(self) -> int:
+        _enable_windows_hidpi()
         import tkinter as tk
 
         self._root = tk.Tk()
