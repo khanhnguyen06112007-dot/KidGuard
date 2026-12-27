@@ -14,6 +14,7 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+*.spec
 
 # === Bien moi truong & Bi mat ===
 .env
