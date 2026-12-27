@@ -37,7 +37,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from agent.service.app_controller import AppController
 from agent.service.config import AgentConfig, OfflineExpiryMonitor
-from agent.service.dns_proxy import DomainPolicyEngine, LocalDNSProxyServer
+from agent.service.dns_proxy import (
+    DomainPolicyEngine,
+    LocalDNSProxyServer,
+    restore_windows_loopback_dns,
+)
 from agent.service.ipc_server import (
     LocalIPCServer,
     TrayWatchdog,
@@ -382,7 +386,15 @@ class OGKAgentRuntime:
         self.tray_watchdog.reset_start_time()
 
         if self.enable_ws and self.sync_client is not None:
-            if self.store.load_credentials() is not None:
+            try:
+                has_creds = self.store.load_credentials() is not None
+            except Exception as exc:
+                logger.warning(
+                    "Không giải mã được thông tin ghép đôi cũ (có thể do đổi ngữ cảnh User/LocalSystem): %s",
+                    exc,
+                )
+                has_creds = False
+            if has_creds:
                 self.sync_client.start_ws_listener()
 
         self.push_notification(
@@ -467,11 +479,15 @@ class OGKAgentRuntime:
                 pass
 
     def get_status(self) -> dict[str, Any]:
+        try:
+            paired = self.store.load_credentials() is not None
+        except Exception:
+            paired = False
         return {
             "service_name": SERVICE_NAME,
             "running": self._running,
             "stop_reason": self._stop_reason,
-            "paired": self.store.load_credentials() is not None,
+            "paired": paired,
             "dns_running": self.dns_proxy is not None,
             "dns_port": self.dns_proxy.bound_port if self.dns_proxy is not None else None,
             "ipc_running": self.ipc_server is not None,
@@ -518,7 +534,11 @@ if _HAS_PYWIN32_SERVICE:
 
         def SvcDoRun(self) -> None:
             servicemanager.LogInfoMsg(f"{SERVICE_NAME} đang khởi động (minh bạch NT1).")
-            self.runtime = OGKAgentRuntime(on_stop_requested=self._signal_stop)
+            self.runtime = OGKAgentRuntime(
+                apply_ipc_acl=True,
+                tray_startup_grace_sec=60.0,
+                on_stop_requested=self._signal_stop,
+            )
             try:
                 self.runtime.start()
                 while True:
@@ -530,6 +550,10 @@ if _HAS_PYWIN32_SERVICE:
             finally:
                 if self.runtime is not None:
                     self.runtime.stop()
+                try:
+                    restore_windows_loopback_dns()
+                except Exception:
+                    pass
                 servicemanager.LogInfoMsg(f"{SERVICE_NAME} đã dừng sạch (mã thoát 0).")
 
 

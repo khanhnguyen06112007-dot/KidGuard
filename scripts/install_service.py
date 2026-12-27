@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -32,8 +33,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agent.service.acl_setup import apply_windows_acl, build_icacls_command
+from agent.service.acl_setup import (
+    apply_ipc_token_read_acl,
+    apply_windows_acl,
+    build_icacls_command,
+)
 from agent.service.config import AgentConfig
+from agent.service.dns_proxy import (
+    enable_windows_loopback_dns,
+    probe_local_dns,
+    restore_windows_loopback_dns,
+)
 
 SERVICE_NAME = "OGK-Agent"
 SERVICE_SCRIPT = REPO_ROOT / "agent" / "service" / "win_service.py"
@@ -55,7 +65,7 @@ def sync_venv_runtime_dlls(target_dir: Path | None = None) -> dict[str, Any]:
 
     base_prefix = Path(sys.base_prefix)
     candidates: list[Path] = []
-    for pattern in ("python3.dll", "python3*.dll"):
+    for pattern in ("python3.dll", "python3*.dll", "vcruntime140*.dll"):
         candidates.extend(base_prefix.glob(pattern))
 
     pywin32_dir = dest_dir / "Lib" / "site-packages" / "pywin32_system32"
@@ -180,6 +190,63 @@ def configure_scm_recovery(
         }
 
 
+def build_service_pythonpath(exec_prefix: Path | None = None) -> list[str]:
+    """Tạo danh sách PYTHONPATH để pythonservice.exe trong .venv import được pywin32 & repo."""
+    prefix = Path(exec_prefix) if exec_prefix is not None else Path(sys.exec_prefix)
+    site_packages = prefix / "Lib" / "site-packages"
+    candidates = [
+        site_packages,
+        site_packages / "win32",
+        site_packages / "win32" / "lib",
+        site_packages / "pythonwin",
+        REPO_ROOT,
+    ]
+    paths: list[str] = []
+    seen: set[str] = set()
+    for path in candidates:
+        resolved = str(path)
+        if resolved not in seen and path.is_dir():
+            seen.add(resolved)
+            paths.append(resolved)
+    return paths
+
+
+def configure_service_environment(
+    service_name: str = SERVICE_NAME,
+    exec_prefix: Path | None = None,
+) -> dict[str, Any]:
+    """Ghi biến môi trường PYTHONPATH & VIRTUAL_ENV vào khóa dịch vụ SCM (HKLM\\...\\Services)."""
+    if sys.platform != "win32":
+        return {"ok": True, "reason": "not_windows", "environment": []}
+
+    prefix = Path(exec_prefix) if exec_prefix is not None else Path(sys.exec_prefix)
+    pythonpath_entries = build_service_pythonpath(prefix)
+    env_entries = [
+        f"PYTHONPATH={os.pathsep.join(pythonpath_entries)}",
+        f"VIRTUAL_ENV={prefix}",
+    ]
+
+    try:
+        import winreg
+
+        subkey = rf"SYSTEM\CurrentControlSet\Services\{service_name}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "Environment", 0, winreg.REG_MULTI_SZ, env_entries)
+        return {
+            "ok": True,
+            "service_name": service_name,
+            "registry_key": rf"HKLM\{subkey}",
+            "environment": env_entries,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "service_name": service_name,
+            "error": str(exc),
+            "environment": env_entries,
+        }
+
+
 def build_install_plan(service_name: str = SERVICE_NAME) -> dict[str, Any]:
     """Tạo kế hoạch cài đặt đầy đủ (dùng cho dry-run không cần quyền Admin)."""
     cfg = AgentConfig.from_env(env_file=None)
@@ -188,6 +255,7 @@ def build_install_plan(service_name: str = SERVICE_NAME) -> dict[str, Any]:
         "account": "LocalSystem",
         "service_script": str(SERVICE_SCRIPT),
         "python_executable": sys.executable,
+        "service_pythonpath": build_service_pythonpath(),
         "data_dir": str(cfg.data_dir),
         "acl_command": build_icacls_command(cfg.data_dir),
         "service_install_command": [
@@ -222,18 +290,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "action",
         choices=[
+            "up",
+            "down",
             "install",
             "uninstall",
             "start",
             "stop",
             "status",
+            "restore-dns",
             "configure-recovery",
             "apply-acl",
             "dry-run",
         ],
-        help="Thao tác cần thực hiện.",
+        help="Thao tác cần thực hiện (dùng 'up' để cài+chạy trọn gói, 'down' để khôi phục DNS+gỡ).",
     )
     parser.add_argument("--service-name", default=SERVICE_NAME)
+    parser.add_argument(
+        "--no-dns",
+        action="store_true",
+        help="Dùng kèm 'up': không đổi DNS mạng sang 127.0.0.1.",
+    )
+    parser.add_argument(
+        "--interface",
+        default=None,
+        help="Tên card mạng cụ thể (mặc định tự nhận card mạng đang có Internet).",
+    )
     args = parser.parse_args(argv)
 
     cfg = AgentConfig.from_env(env_file=None)
@@ -241,6 +322,77 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "dry-run":
         print(json.dumps(build_install_plan(args.service_name), ensure_ascii=False, indent=2))
         return 0
+
+    if args.action == "restore-dns":
+        res = restore_windows_loopback_dns()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if args.action == "up":
+        dll_res = sync_venv_runtime_dlls()
+        acl_res = apply_windows_acl(cfg.data_dir)
+        token_file = cfg.data_dir / "ipc_token.txt"
+        if token_file.is_file():
+            apply_ipc_token_read_acl(token_file)
+        inst = _run_service_cli("--startup", "auto", "install")
+        env_res = (
+            configure_service_environment(args.service_name)
+            if inst.returncode == 0
+            else {"ok": False}
+        )
+        rec_res = configure_scm_recovery(args.service_name) if inst.returncode == 0 else {"ok": False}
+        start_proc = (
+            _run_service_cli("--wait", "10", "start")
+            if (inst.returncode == 0 and env_res.get("ok"))
+            else None
+        )
+        start_ok = start_proc is not None and start_proc.returncode == 0
+        dns_probe: dict[str, Any] = {"skipped": True}
+        dns_switch: dict[str, Any] = {"skipped": True}
+
+        if start_ok and not args.no_dns:
+            dns_probe = probe_local_dns(host=cfg.dns_host, port=cfg.dns_port)
+            if dns_probe.get("ok"):
+                dns_switch = enable_windows_loopback_dns(args.interface)
+            else:
+                dns_switch = {
+                    "ok": False,
+                    "skipped": True,
+                    "reason": "DNS Proxy chưa phân giải được upstream — giữ nguyên DNS mạng để không mất Internet.",
+                }
+
+        result = {
+            "dll_sync": dll_res,
+            "acl": acl_res,
+            "install_rc": inst.returncode,
+            "service_environment": env_res,
+            "recovery": rec_res,
+            "start_rc": start_proc.returncode if start_proc is not None else -1,
+            "start_output": (
+                (start_proc.stdout + "\n" + start_proc.stderr).strip()
+                if start_proc is not None
+                else ""
+            ),
+            "dns_probe": dns_probe,
+            "dns_switch": dns_switch,
+            "next_step": "Mở ngay Cửa sổ 3 (tray_app) trong vòng 60 giây. Khi dừng Service/Tray UI, DNS sẽ tự khôi phục.",
+        }
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if start_ok else 1
+
+    if args.action == "down":
+        dns_res = restore_windows_loopback_dns()
+        stop_proc = _run_service_cli("--wait", "10", "stop")
+        uninst_proc = _run_service_cli("remove")
+        result = {
+            "dns_restore": dns_res,
+            "stop_rc": stop_proc.returncode,
+            "stop_output": (stop_proc.stdout + "\n" + stop_proc.stderr).strip(),
+            "uninstall_rc": uninst_proc.returncode,
+            "uninstall_output": (uninst_proc.stdout + "\n" + uninst_proc.stderr).strip(),
+        }
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if dns_res.get("ok") else 1
 
     if args.action == "apply-acl":
         res = apply_windows_acl(cfg.data_dir)
@@ -255,17 +407,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "install":
         dll_res = sync_venv_runtime_dlls()
         acl_res = apply_windows_acl(cfg.data_dir)
+        token_file = cfg.data_dir / "ipc_token.txt"
+        if token_file.is_file():
+            apply_ipc_token_read_acl(token_file)
         inst = _run_service_cli("--startup", "auto", "install")
+        env_res = (
+            configure_service_environment(args.service_name)
+            if inst.returncode == 0
+            else {"ok": False}
+        )
         rec_res = configure_scm_recovery(args.service_name) if inst.returncode == 0 else {"ok": False}
         result = {
             "dll_sync": dll_res,
             "acl": acl_res,
             "install_rc": inst.returncode,
             "install_output": (inst.stdout + "\n" + inst.stderr).strip(),
+            "service_environment": env_res,
             "recovery": rec_res,
         }
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if (inst.returncode == 0 and rec_res.get("ok")) else 1
+        return 0 if (inst.returncode == 0 and env_res.get("ok") and rec_res.get("ok")) else 1
 
     if args.action == "uninstall":
         proc = _run_service_cli("remove")
@@ -273,12 +434,13 @@ def main(argv: list[str] | None = None) -> int:
         return proc.returncode
 
     if args.action == "start":
-        proc = _run_service_cli("start")
+        proc = _run_service_cli("--wait", "10", "start")
         print((proc.stdout + "\n" + proc.stderr).strip())
         return proc.returncode
 
     if args.action == "stop":
-        proc = _run_service_cli("stop")
+        restore_windows_loopback_dns()
+        proc = _run_service_cli("--wait", "10", "stop")
         print((proc.stdout + "\n" + proc.stderr).strip())
         return proc.returncode
 

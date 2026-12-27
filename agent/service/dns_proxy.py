@@ -12,6 +12,8 @@ import json
 import logging
 import socket
 import socketserver
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -481,3 +483,123 @@ class LocalDNSProxyServer:
         self._thread = None
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
+
+
+def probe_local_dns(
+    host: str = "127.0.0.1",
+    port: int = 53,
+    qname: str = "www.google.com",
+    *,
+    timeout: float = 2.0,
+    retries: int = 5,
+    retry_delay: float = 0.4,
+) -> dict[str, Any]:
+    """Kiểm tra DNS Proxy cục bộ đang phản hồi hợp lệ (có A record) trước khi đổi DNS hệ thống."""
+    last_error = "no_response"
+    query_bytes = DNSRecord.question(qname, "A").pack()
+    for attempt in range(max(1, int(retries))):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(timeout)
+                sock.sendto(query_bytes, (host, int(port)))
+                raw, _ = sock.recvfrom(4096)
+            reply = DNSRecord.parse(raw)
+            answers = [str(rr.rdata) for rr in reply.rr]
+            has_a = any(rr.rtype == QTYPE.A for rr in reply.rr)
+            if reply.header.rcode == RCODE.NOERROR and has_a:
+                return {
+                    "ok": True,
+                    "qname": qname,
+                    "answers": answers,
+                    "attempts": attempt + 1,
+                }
+            last_error = f"rcode={RCODE[reply.header.rcode]}, answers={answers}"
+        except Exception as exc:
+            last_error = str(exc)
+        if attempt + 1 < retries:
+            time.sleep(retry_delay)
+    return {"ok": False, "qname": qname, "error": last_error}
+
+
+def _run_powershell(script: str, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def enable_windows_loopback_dns(interface_alias: str | None = None) -> dict[str, Any]:
+    """Trỏ DNS IPv4 của card mạng đang có Internet về 127.0.0.1 và xóa DNS cache."""
+    if sys.platform != "win32":
+        return {"ok": False, "reason": "not_windows"}
+
+    if interface_alias:
+        safe_alias = interface_alias.replace("'", "''")
+        ps = (
+            f"$ifs = @('{safe_alias}'); "
+            "foreach ($a in $ifs) { Set-DnsClientServerAddress -InterfaceAlias $a -ServerAddresses 127.0.0.1 }; "
+            "Clear-DnsClientCache -ErrorAction SilentlyContinue; "
+            "$ifs -join ','"
+        )
+    else:
+        ps = (
+            "$ifs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue "
+            "| Where-Object { $_.IPv4DefaultGateway -ne $null } "
+            "| Select-Object -ExpandProperty InterfaceAlias -Unique); "
+            "foreach ($a in $ifs) { Set-DnsClientServerAddress -InterfaceAlias $a -ServerAddresses 127.0.0.1 }; "
+            "Clear-DnsClientCache -ErrorAction SilentlyContinue; "
+            "$ifs -join ','"
+        )
+    try:
+        proc = _run_powershell(ps)
+        aliases = [a.strip() for a in proc.stdout.strip().split(",") if a.strip()]
+        if proc.returncode == 0 and aliases:
+            return {"ok": True, "interfaces": aliases}
+        return {
+            "ok": False,
+            "interfaces": aliases,
+            "error": (proc.stderr or proc.stdout or "Không tìm thấy card mạng đang có Internet.").strip(),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def restore_windows_loopback_dns() -> dict[str, Any]:
+    """Khôi phục DNS tự động (DHCP) cho mọi card mạng đang trỏ về 127.0.0.1 và xóa DNS cache."""
+    if sys.platform != "win32":
+        return {"ok": True, "reason": "not_windows", "restored_interfaces": []}
+
+    ps = (
+        "$ifs = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.ServerAddresses -contains '127.0.0.1' } "
+        "| Select-Object -ExpandProperty InterfaceIndex -Unique); "
+        "foreach ($idx in $ifs) { "
+        "Set-DnsClientServerAddress -InterfaceIndex $idx -ResetServerAddresses -ErrorAction SilentlyContinue "
+        "}; "
+        "Clear-DnsClientCache -ErrorAction SilentlyContinue; "
+        "$ifs -join ','"
+    )
+    try:
+        proc = _run_powershell(ps)
+        restored = [i.strip() for i in proc.stdout.strip().split(",") if i.strip()]
+        return {
+            "ok": proc.returncode == 0,
+            "restored_interfaces": restored,
+            "error": proc.stderr.strip() if proc.returncode != 0 else "",
+        }
+    except Exception as exc:
+        return {"ok": False, "restored_interfaces": [], "error": str(exc)}

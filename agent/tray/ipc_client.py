@@ -289,9 +289,11 @@ class IPCClient:
         self.token_path = Path(token_path) if token_path is not None else (cfg.data_dir / "ipc_token.txt")
         self._explicit_token = str(token).strip() if token else ""
         self.timeout_sec = max(0.5, float(timeout_sec))
+        self._req_lock = threading.RLock()
         self._client = httpx.Client(
             base_url=f"http://{self.host}:{self.port}",
             timeout=self.timeout_sec,
+            trust_env=False,
         )
 
     def close(self) -> None:
@@ -312,7 +314,12 @@ class IPCClient:
                 f"Chưa tìm thấy tệp IPC token tại {self.token_path}. "
                 "Hãy đảm bảo dịch vụ OGK-Agent đang chạy."
             )
-        tok = self.token_path.read_text(encoding="utf-8").strip()
+        try:
+            tok = self.token_path.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise IPCClientError(
+                f"Không đọc được tệp IPC token tại {self.token_path}: {exc}"
+            ) from exc
         if len(tok) < 16:
             raise IPCClientError("Tệp IPC token không hợp lệ hoặc đang trống.")
         return tok
@@ -322,8 +329,9 @@ class IPCClient:
         headers = dict(kwargs.pop("headers", None) or {})
         headers["Authorization"] = f"Bearer {token}"
         try:
-            resp = self._client.request(method, path, headers=headers, **kwargs)
-        except httpx.HTTPError as exc:
+            with self._req_lock:
+                resp = self._client.request(method, path, headers=headers, **kwargs)
+        except Exception as exc:
             raise IPCClientError(
                 f"Không kết nối được tới dịch vụ OGK-Agent ({self.host}:{self.port}): {exc}"
             ) from exc

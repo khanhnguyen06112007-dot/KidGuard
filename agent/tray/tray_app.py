@@ -448,7 +448,8 @@ class KidGuardTrayApp:
                 self._icon = None
 
         self._notify_balloon("KidGuard", "Đang hoạt động minh bạch.")
-        self.controller.set_tray_visible(True, send_immediately=True)
+        # Không chặn luồng GUI chính khi gửi nhịp tim đầu tiên; TrayController gửi ngay ở luồng nền
+        self.controller.set_tray_visible(True, send_immediately=False)
         self.controller.start()
 
         if self.open_enroll_on_start:
@@ -464,7 +465,10 @@ class KidGuardTrayApp:
         return 0
 
     def shutdown(self) -> None:
-        self.controller.set_tray_visible(False, send_immediately=True)
+        try:
+            self.controller.set_tray_visible(False, send_immediately=True)
+        except Exception:
+            pass
         self.controller.stop()
         if self._icon is not None:
             try:
