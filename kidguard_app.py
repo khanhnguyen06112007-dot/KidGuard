@@ -32,10 +32,16 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-# Bảo đảm UTF-8 khi chạy dưới python.exe; dưới pythonw.exe stdout/stderr có thể là None
+# Dưới pythonw.exe / PyInstaller --noconsole, sys.stdout và sys.stderr là None;
+# gắn tạm sang os.devnull để tránh thư viện gọi .isatty() gây lỗi khởi động.
 for _stream_name in ("stdout", "stderr"):
     _stream = getattr(sys, _stream_name, None)
-    if _stream is not None and hasattr(_stream, "reconfigure"):
+    if _stream is None:
+        try:
+            setattr(sys, _stream_name, open(os.devnull, "w", encoding="utf-8"))
+        except Exception:
+            pass
+    elif hasattr(_stream, "reconfigure"):
         try:
             _stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
@@ -318,6 +324,8 @@ class AllInOneBackend:
             ssl_certfile=str(cert_file),
             ssl_keyfile=str(key_file),
             ssl_version=ssl.PROTOCOL_TLS_SERVER,
+            log_config=None,
+            access_log=False,
             log_level="warning",
         )
         uv_server = uvicorn.Server(uv_config)
