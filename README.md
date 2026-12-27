@@ -158,10 +158,17 @@ KidGuard/
 ├── shared/                 # Hằng số và kiểu dữ liệu dùng chung
 ├── data/                   # Bảng phân loại >= 200 tên miền (NT6) & bộ 60 miền kiểm thử trung tính
 ├── certs/                  # Thư mục chứng chỉ TLS lab (không commit private key thật)
-├── scripts/                # Script sinh TLS cert và cài đặt Windows Service
-├── tests/                  # Bộ kiểm thử tự động cho Server & Agent
-├── README.md               # Mô tả sản phẩm & hướng dẫn sử dụng
+├── scripts/                # Script sinh TLS cert, cài đặt Service, tạo shortcut & đóng gói .exe
+│   ├── generate_certs.py
+│   ├── install_service.py
+│   ├── create_desktop_shortcut.py
+│   └── build_exe.py
+├── assets/                 # Biểu tượng ứng dụng Desktop (kidguard.ico)
+├── tests/                  # Bộ kiểm thử tự động Server, Agent & E2E (test_e2e_stage3.py)
+├── kidguard_app.py         # Ứng dụng Desktop All-in-One (1-click trên Windows)
+├── README.md               # Mô tả sản phẩm & hướng dẫn sử dụng chi tiết
 ├── PRIVACY.md              # Bảng minh bạch dữ liệu quyền riêng tư (F3)
+├── instruction.md          # Hướng dẫn chạy nhanh 3 giao diện trên 1 máy (Windows & Linux)
 ├── task.md                 # Kế hoạch phân công tuần tự & quy định commit
 ├── requirements.txt        # Thư viện Python
 ├── .env.example            # Mẫu biến môi trường
@@ -179,22 +186,24 @@ Công việc được phân chia công bằng và thực hiện **tuần tự tr
 3. **Đức** — `OGK-Agent — Tray UI` (NT1/NT3/NT4/NT5), Dashboard Phụ huynh Responsive, `PRIVACY.md`, cập nhật mục Hướng dẫn sử dụng trong `README.md` & kiểm thử tích hợp E2E (`09:00 27/12` → `23:00 27/12`).
 
 - **Chi tiết nhiệm vụ, quy trình bàn giao (`Xong` trên group Zalo) và quy định commit:** xem tại [task.md](./task.md).
-- **Bảng minh bạch dữ liệu quyền riêng tư:** xem tại `PRIVACY.md` *(được Đức tạo ở Giai đoạn 3)*.
+- **Bảng minh bạch dữ liệu quyền riêng tư:** xem tại [PRIVACY.md](./PRIVACY.md).
+- **Hướng dẫn chạy nhanh 3 giao diện trên cùng 1 máy (Windows & Linux):** xem tại [instruction.md](./instruction.md).
 
 ---
 
 ## 8. Hướng dẫn cài đặt & Sử dụng
 
-Toàn bộ hướng dẫn dưới đây đã được rà soát khớp với mã nguồn thực tế trên nhánh `main` (Windows 10/11 PowerShell cho cả Server & Agent, và tương thích Linux cho Server/kiểm thử).
+Hệ thống hỗ trợ **2 cách chạy** linh hoạt: **1-click bằng App Desktop** (nhanh gọn để trải nghiệm và quay demo trên 1 máy) hoặc **tách riêng Server + Windows Service `LocalSystem` + DNS Proxy** (chuẩn kiến trúc triển khai thật, demo qua LAN/điện thoại).
 
-### 8.1. Yêu cầu môi trường
-- **Hệ điều hành:** Windows 10/11 (x64) cho máy chạy `OGK-Agent` (Windows Service + Tray UI + DNS Proxy); Windows hoặc Linux cho máy chạy `OGK-Server`.
-- **Python:** Phiên bản **3.11+** (đã kiểm chứng ổn định trên Python 3.11 – 3.13).
-- **Quyền hạn khi cài đặt:**
-  - Chạy `OGK-Server` và `Tray UI`: quyền người dùng bình thường (tài khoản trẻ **không** thuộc nhóm `Administrators`).
-  - Cài đặt Windows Service `OGK-Agent`, áp Windows ACL cho `%ProgramData%\KidGuard\` và trỏ DNS `127.0.0.1`: cần **PowerShell chạy với quyền Administrator**.
+### 8.1. Yêu cầu môi trường & Cài đặt thư viện
 
-Tạo môi trường ảo và cài đặt thư viện:
+- **Hệ điều hành:** Windows 10/11 (x64) cho máy chạy `OGK-Agent` và App Desktop; Windows hoặc Linux cho máy chạy `OGK-Server` / bộ kiểm thử.
+- **Python:** Phiên bản **3.11 – 3.13** (đã kiểm chứng trên Python 3.13).
+- **Quyền hạn:**
+  - Chạy `OGK-Server`, `Tray UI` và App Desktop chế độ cơ bản: quyền người dùng bình thường (tài khoản trẻ **không** thuộc nhóm `Administrators`).
+  - Bật **DNS Proxy `127.0.0.1:53`**, cài Windows Service `OGK-Agent`, áp Windows ACL cho `%ProgramData%\KidGuard\` và trỏ DNS hệ thống: cần quyền **Administrator**.
+
+Clone repo, tạo môi trường ảo (khuyến nghị) và cài đặt thư viện:
 
 ```powershell
 git clone https://github.com/khanhnguyen06112007-dot/KidGuard.git
@@ -210,112 +219,142 @@ pip install -r requirements.txt
 
 ---
 
-### 8.2. Khởi tạo chứng chỉ TLS 1.2+, cấu hình `.env` & chạy `OGK-Server`
+### 8.2. Cách 1 (Khuyên dùng — 1 Click): Chạy bằng Ứng dụng Desktop `KidGuard All-in-One`
 
-1. **Sinh CA tự ký, chứng chỉ TLS 1.2+ cho phòng lab và SHA-256 fingerprint (Certificate Pinning):**
+Phù hợp nhất khi muốn mở toàn bộ hệ thống ngay trên màn hình Desktop mà không cần mở nhiều cửa sổ terminal.
+
+1. **Tạo biểu tượng chiếc khiên `KidGuard` trên Desktop:**
    ```powershell
-   # Nếu chạy chung 1 máy (localhost / 127.0.0.1):
-   .\.venv\Scripts\python.exe scripts\generate_certs.py
-
-   # Nếu chạy Server trên máy khác trong LAN (thêm IP LAN vào SAN):
-   .\.venv\Scripts\python.exe scripts\generate_certs.py --ip 192.168.1.100 --force
+   python scripts/create_desktop_shortcut.py
    ```
-   Lệnh trên tạo các tệp cục bộ (đã được `.gitignore` chặn commit): `certs/ca.crt`, `certs/ca.key`, `certs/server.crt`, `certs/server.key`, `certs/pinning.json` và in ra dòng `TLS_SERVER_CERT_SHA256=...`.
+   Lệnh này tạo icon đa kích thước tại `assets/kidguard.ico` và shortcut `KidGuard.lnk` trên Desktop (chạy qua `pythonw.exe` để không bật cửa sổ console đen).
 
-2. **Tạo tệp cấu hình `.env` từ `.env.example` và điền khóa bảo mật ngẫu nhiên (không hardcode):**
+2. *(Tùy chọn)* **Đóng gói thành file `.exe` độc lập bằng PyInstaller:**
    ```powershell
-   Copy-Item .env.example .env
-
-   # Sinh nhanh 4 khóa bí mật ngẫu nhiên để dán vào .env:
-   .\.venv\Scripts\python.exe -c "import os, base64, secrets; print('AES_GCM_KEY_B64=' + base64.b64encode(os.urandom(32)).decode()); print('POLICY_HMAC_SECRET=' + secrets.token_hex(32)); print('JWT_SECRET_KEY=' + secrets.token_hex(32)); print('SESSION_SECRET_KEY=' + secrets.token_hex(32))"
+   pip install pyinstaller
+   python scripts/build_exe.py --shortcut
    ```
-   Mở `.env`, thay 4 giá trị trên và cập nhật `TLS_SERVER_CERT_SHA256` bằng giá trị lấy từ `certs/pinning.json`. Kiểm tra cấu hình hết hạn ngoại tuyến (mặc định `AGENT_EXPIRE_MODE=fail-closed`, `AGENT_EXPIRE_DAYS=3`).
 
-3. **Khởi chạy `OGK-Server` (FastAPI + Uvicorn TLS 1.2+ tại cổng `8443`):**
-   ```powershell
-   .\.venv\Scripts\python.exe -m server.main
-   ```
-   Mở trình duyệt truy cập **`https://127.0.0.1:8443`** (chấp nhận chứng chỉ tự ký phòng lab hoặc cài `certs/ca.crt` vào *Trusted Root Certification Authorities* của máy lab). Endpoint kiểm tra sức khỏe: `https://127.0.0.1:8443/health`.
+3. **Click đúp biểu tượng `KidGuard` trên Desktop để sử dụng:**
+   Ở lần chạy đầu tiên, `kidguard_app.py` **tự động thực hiện toàn bộ**:
+   - Sinh chứng chỉ TLS 1.2+ phòng lab (`certs/`) và tạo tệp `.env` với **4 khóa bí mật ngẫu nhiên** + `TLS_SERVER_CERT_SHA256` (nếu chưa có).
+   - Khởi chạy nền `OGK-Server` (FastAPI + Uvicorn TLS 1.2+ tại **`https://127.0.0.1:8443`**) — tự tái sử dụng nếu đã có server đang lắng nghe.
+   - Kết nối tới Windows Service `OGK-Agent` (nếu đã cài), hoặc tự khởi chạy `OGKAgentRuntime` cục bộ (IPC `127.0.0.1:18765`, WebSocket, F1/F2).
+   - Mở **Cửa sổ Điều khiển KidGuard** (giao diện Sáng/Tối) kèm biểu tượng khay hệ thống luôn hiển thị (**NT1**).
+
+   > **Lưu ý về DNS Proxy cổng 53:** Khi mở bình thường, Server + Agent + Tray UI + kiểm soát thời gian (F1) + kiểm soát ứng dụng hoạt động đầy đủ. Nếu muốn lọc web DNS Proxy tại `127.0.0.1:53`, hãy **chuột phải vào icon `KidGuard` → Run as administrator**.
 
 ---
 
-### 8.3. Cài đặt `OGK-Agent` Windows Service, ACL & cấu hình DNS `127.0.0.1`
+### 8.3. Cách 2 (Chuẩn hệ thống / Demo LAN & Điện thoại): Chạy riêng Server + Windows Service `LocalSystem` + DNS Proxy
 
-Mở **PowerShell với quyền Administrator** tại thư mục gốc `KidGuard`:
+Phù hợp khi muốn kiểm chứng đầy đủ cơ chế Windows Service `LocalSystem`, ACL hệ thống, SCM Recovery Options và điều khiển từ điện thoại/máy khác qua LAN.
 
-1. **Xem trước kế hoạch cài đặt (tùy chọn, không thay đổi hệ thống):**
+1. **Sinh chứng chỉ TLS 1.2+ & Certificate Pinning (`certs/pinning.json`):**
    ```powershell
-   .\.venv\Scripts\python.exe scripts\install_service.py dry-run
+   # Chạy chung 1 máy (localhost / 127.0.0.1):
+   .\.venv\Scripts\python.exe scripts\generate_certs.py
+
+   # Chạy Server cho điện thoại/máy khác trong LAN truy cập (thêm IP LAN vào SAN):
+   .\.venv\Scripts\python.exe scripts\generate_certs.py --ip 192.168.1.100 --force
    ```
+   Tệp sinh ra (đã bị `.gitignore` chặn commit): `certs/ca.crt`, `certs/ca.key`, `certs/server.crt`, `certs/server.key`, `certs/pinning.json` kèm giá trị `TLS_SERVER_CERT_SHA256=...`.
 
-2. **Cài đặt Windows Service `OGK-Agent` (`LocalSystem`), áp Windows ACL (`%ProgramData%\KidGuard\`) và cấu hình SCM Recovery Options:**
+2. **Tạo `.env` từ `.env.example` và điền 4 khóa bí mật ngẫu nhiên (không hardcode):**
    ```powershell
+   Copy-Item .env.example .env
+
+   .\.venv\Scripts\python.exe -c "import os, base64, secrets; print('AES_GCM_KEY_B64=' + base64.b64encode(os.urandom(32)).decode()); print('POLICY_HMAC_SECRET=' + secrets.token_hex(32)); print('JWT_SECRET_KEY=' + secrets.token_hex(32)); print('SESSION_SECRET_KEY=' + secrets.token_hex(32))"
+   ```
+   Mở `.env`, dán 4 giá trị trên và cập nhật `TLS_SERVER_CERT_SHA256` từ `certs/pinning.json`. Chế độ hết hạn ngoại tuyến mặc định là `AGENT_EXPIRE_MODE=fail-closed`, `AGENT_EXPIRE_DAYS=3`.
+
+3. **Khởi chạy `OGK-Server` (cổng `8443`):**
+   ```powershell
+   .\.venv\Scripts\python.exe -m server.main
+   ```
+   Kiểm tra sức khỏe server tại `https://127.0.0.1:8443/health` (chấp nhận chứng chỉ tự ký phòng lab hoặc cài `certs/ca.crt` vào *Trusted Root Certification Authorities*).
+
+4. **Cài đặt Windows Service `OGK-Agent` (mở PowerShell với quyền Administrator):**
+   ```powershell
+   # Xem trước kế hoạch cài đặt (không thay đổi hệ thống):
+   .\.venv\Scripts\python.exe scripts\install_service.py dry-run
+
+   # Cài đặt, áp Windows ACL, đặt Recovery Options và khởi động Service:
    .\.venv\Scripts\python.exe scripts\install_service.py install
    .\.venv\Scripts\python.exe scripts\install_service.py start
    .\.venv\Scripts\python.exe scripts\install_service.py status
    ```
-   - Lệnh `install` tự động: sao chép DLL runtime của `.venv` cho `LocalSystem`, áp ACL chỉ cho `SYSTEM` và `Administrators` ghi vào `%ProgramData%\KidGuard\` (chỉ cấp quyền đọc cho `ipc_token.txt`), đăng ký dịch vụ công khai **`OGK-Agent`** trong `services.msc` (**NT1**), và đặt Recovery Options tự khởi động lại khi crash (`5s / 15s / 30s`) với `failureflag 0` để tôn trọng cơ chế tự dừng chống chế độ ẩn (**F5**).
-   - **Gỡ dịch vụ khi kết thúc thử nghiệm:**
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\install_service.py stop
-     .\.venv\Scripts\python.exe scripts\install_service.py uninstall
-     ```
+   - `install` sao chép DLL runtime cần thiết cho `LocalSystem`, áp ACL chỉ cho `SYSTEM` và `Administrators` ghi vào `%ProgramData%\KidGuard\` (chỉ cấp đọc cho `ipc_token.txt`), đăng ký dịch vụ công khai **`OGK-Agent`** trong `services.msc` (**NT1**), và đặt SCM Recovery Options tự khởi động lại khi crash (`5s / 15s / 30s`) với `failureflag 0` để tôn trọng cơ chế tự dừng chống chế độ ẩn (**F5**).
 
-3. **Cấu hình Windows dùng DNS Proxy cục bộ (`127.0.0.1:53`) của `OGK-Agent`:**
+5. **Trỏ DNS Windows sang `127.0.0.1` & kiểm chứng SafeSearch (F2):**
    ```powershell
-   # Xem tên card mạng đang dùng (ví dụ: "Wi-Fi" hoặc "Ethernet")
+   # Xem tên card mạng đang hoạt động (ví dụ: "Wi-Fi" hoặc "Ethernet")
    Get-NetAdapter | Where-Object Status -eq "Up"
 
-   # Trỏ DNS sang 127.0.0.1 (thay "Wi-Fi" bằng tên card mạng thực tế)
+   # Trỏ DNS sang DNS Proxy cục bộ (thay "Wi-Fi" bằng tên card mạng thực tế)
    Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ServerAddresses 127.0.0.1
    Clear-DnsClientCache
 
-   # Kiểm chứng SafeSearch (F2) bằng nslookup:
+   # Kiểm chứng ép SafeSearch:
    nslookup www.google.com 127.0.0.1
    # Kỳ vọng trả CNAME: forcesafesearch.google.com
 
    # Khôi phục DNS tự động (DHCP) sau khi demo/test xong:
    Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ResetServerAddresses
    ```
+   *(Khi dừng Service bình thường qua `stop`, `OGK-Agent` cũng tự gọi hàm khôi phục DNS loopback.)*
 
----
-
-### 8.4. Khởi chạy Tray UI, ghép đôi thiết bị & sử dụng Dashboard phụ huynh
-
-1. **Đăng ký tài khoản phụ huynh & tạo mã ghép đôi trên Dashboard:**
-   - Truy cập `https://127.0.0.1:8443/register` (hoặc IP LAN của server trên điện thoại/máy tính khác).
-   - Tạo tài khoản phụ huynh (mật khẩu tối thiểu **10 ký tự** — băm Argon2id).
-   - Tạo hồ sơ trẻ (chọn nhóm tuổi mặc định `6–11`), tùy chọn tạo thêm tài khoản `child-view` cho trẻ xem báo cáo trên web (**NT5**).
-   - Bấm **`Tạo mã ghép 8 ký tự`** (có bộ đếm ngược **10 phút** — điểm ghi nhận đồng ý theo Nghị định 13/2023).
-
-2. **Khởi chạy `OGK-Agent — Tray UI` trong phiên người dùng của trẻ:**
+6. **Khởi chạy `Tray UI` trong vòng 60 giây sau khi start Service** (khớp `tray_startup_grace_sec=60.0` trong `agent/service/win_service.py` để gửi nhịp tim **F5**):
    ```powershell
-   # Chạy trong phiên user bình thường (cần khởi chạy trong vòng 30s sau khi start Service để gửi nhịp tim F5):
+   # Mở Tray UI trong phiên người dùng bình thường:
    .\.venv\Scripts\python.exe -m agent.tray.tray_app
 
-   # Hoặc mở ngay cửa sổ nhập mã ghép 8 ký tự ở lần chạy đầu tiên:
+   # Hoặc mở ngay hộp thoại nhập mã ghép 8 ký tự ở lần chạy đầu:
    .\.venv\Scripts\python.exe -m agent.tray.tray_app --open-enroll
    ```
-   - Biểu tượng chiếc khiên KidGuard sẽ luôn hiển thị trên khay hệ thống kèm thông báo khởi động (**NT1**).
-   - Nhập **mã ghép 8 ký tự** để kết nối thiết bị với Server qua TLS 1.2+ có Certificate Pinning.
 
-3. **Các thao tác chính trong quá trình sử dụng & demo:**
-   - **Trên Tray UI (máy trẻ):**
-     - Bấm biểu tượng khay → xem **đồng hồ thời gian còn lại** & **khung giờ cho phép hôm nay** (F1).
-     - Khi sắp hết giờ: tự bật cảnh báo **10 / 5 / 1 phút** và hộp thoại đếm ngược **ân hạn 60 giây** để kịp lưu bài.
-     - Khi ứng dụng/web bị chặn: tự bật hộp thoại **giải thích minh bạch lý do + ai đặt luật (NT4)** kèm nút gửi nhanh **`Con nghĩ trang này bị chặn nhầm`**.
-     - Gửi yêu cầu **`Xin thêm giờ`** / **`Báo chặn nhầm`** (**NT3**) và nhận hộp thoại phản hồi khi phụ huynh duyệt/từ chối.
-     - Mở **`Hôm nay em đã dùng gì`** (**F3, NT5**) để xem biểu đồ sử dụng, Top ứng dụng/tên miền, trạng thái yêu cầu và **Nhật ký thay đổi luật (Audit log)**.
-   - **Trên Dashboard Phụ huynh (Desktop & Mobile):**
-     - **Tổng quan (`/dashboard`):** Quản lý nhiều trẻ/thiết bị, gửi lệnh khẩn **`Khóa ngay` / `Mở khóa` / `+15 phút`** qua WebSocket (`< 5 giây`), duyệt/từ chối yêu cầu của trẻ kèm ghi chú, thu hồi thiết bị.
-     - **Chính sách (`/dashboard/children/{id}/policy`):** Chỉnh hạn mức ngày thường/cuối tuần, kéo chọn lưới **Lịch tuần `7×48`**, quản lý ứng dụng (tên + **SHA-256**), ngân sách nhóm ứng dụng, 6 nhóm tên miền, bật/tắt SafeSearch & chặn DoH.
-     - **Báo cáo & Kiểm toán (`/dashboard/children/{id}/reports`):** Biểu đồ ngày/tuần, Top 10 ứng dụng & tên miền, Nhật ký kiểm toán (ai, lúc nào, IP, giá trị cũ ↔ mới), và nút **`Xóa toàn bộ dữ liệu của con tôi`** (xác nhận 2 bước).
+7. **Dừng & gỡ Windows Service sau khi demo xong:**
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\install_service.py stop
+   .\.venv\Scripts\python.exe scripts\install_service.py uninstall
+   ```
 
 ---
 
-### 8.5. Chạy bộ kiểm thử nghiệm thu
+### 8.4. Hướng dẫn sử dụng từng bước (Phụ huynh ↔ Trẻ em)
 
-Chạy toàn bộ bộ kiểm thử tự động bao phủ Server (`K1–K5`), Agent (`N1–N6`) và tích hợp End-to-End Giai đoạn 3 (`D1–D4`):
+1. **Bước 1 — Tạo tài khoản Phụ huynh & hồ sơ Trẻ:**
+   - Mở `https://127.0.0.1:8443/register` (hoặc bấm nút mở Dashboard Phụ huynh trên App Desktop; có thể mở bằng IP LAN trên điện thoại).
+   - Đăng ký tài khoản phụ huynh (**mật khẩu tối thiểu 10 ký tự**, băm Argon2id).
+   - Tạo hồ sơ trẻ (nhóm tuổi mặc định `6-11`).
+   - *(Tùy chọn)* Tạo thêm tài khoản **`child-view`** để trẻ tự đăng nhập xem báo cáo & lịch sử thay đổi luật của chính mình trên web (**NT5**).
+
+2. **Bước 2 — Ghép đôi thiết bị bằng mã 8 ký tự:**
+   - Trên Dashboard Phụ huynh, bấm **`Tạo mã ghép 8 ký tự`** (hiệu lực **10 phút**, là điểm ghi nhận đồng ý theo Nghị định 13/2023).
+   - Trên App Desktop hoặc Tray UI (`agent.tray.tray_app --open-enroll`), nhập mã 8 ký tự và đặt tên thiết bị để hoàn tất ghép đôi qua TLS 1.2+ có Certificate Pinning.
+
+3. **Bước 3 — Thao tác trên Dashboard Phụ huynh (Desktop & Mobile):**
+   - **Tổng quan (`/dashboard`):** Quản lý nhiều trẻ/thiết bị; gửi lệnh khẩn **`Khóa ngay` / `Mở khóa` / `+15 phút`** qua WebSocket (`< 5 giây`); duyệt/từ chối yêu cầu **NT3** của trẻ kèm ghi chú phản hồi; thu hồi thiết bị.
+   - **Chính sách (`/dashboard/children/{id}/policy`):** Chỉnh hạn mức ngày thường/cuối tuần; kéo chọn lưới **Lịch tuần `7×48`**; quản lý danh sách ứng dụng (tên + **SHA-256**) và ngân sách nhóm ứng dụng; bật/tắt 6 nhóm tên miền (**NT6** giữ nguyên các tên miền học tập/hỗ trợ như `tongdai111.vn`), **SafeSearch** và **chặn DoH**.
+   - **Báo cáo & Kiểm toán (`/dashboard/children/{id}/reports`):** Xem biểu đồ ngày/tuần, Top 10 ứng dụng & tên miền, Nhật ký kiểm toán (ai sửa, lúc nào, IP, giá trị cũ ↔ mới), và nút **`Xóa toàn bộ dữ liệu của con tôi`** (xác nhận 2 bước: gõ **`XOA DU LIEU`**).
+
+4. **Bước 4 — Thao tác trên Tray UI / App Desktop (phía Trẻ em):**
+   - Theo dõi **đồng hồ thời gian còn lại** & **khung giờ cho phép hôm nay** (**F1**).
+   - Nhận cảnh báo **10 / 5 / 1 phút** trước khi hết giờ và hộp thoại đếm ngược **ân hạn 60 giây** để lưu bài.
+   - Khi ứng dụng/web bị chặn, đọc hộp thoại **giải thích minh bạch lý do + ai đặt luật** (**NT4**) và bấm nhanh **`Con nghĩ trang này bị chặn nhầm`** nếu cần.
+   - Gửi yêu cầu **`Xin thêm giờ`** / **`Báo chặn nhầm`** (**NT3**) và nhận hộp thoại phản hồi ngay khi phụ huynh duyệt/từ chối.
+   - Mở **`Hôm nay em đã dùng gì`** (**F3, NT5**) để xem biểu đồ sử dụng, Top ứng dụng/tên miền và **Audit log** thay đổi luật.
+   - **Lưu ý nút đóng:** Bấm nút **`X`** trên cửa sổ App Desktop sẽ **thu nhỏ xuống khay hệ thống** (vẫn bảo vệ bình thường); chỉ khi chọn **`Thoát`** hoàn toàn mới dừng gửi nhịp tim **F5**.
+
+5. **Bước 5 — Mở Web cho Trẻ (`child-view`):**
+   - Bấm nút mở **Giao diện Trẻ (Ẩn danh)** trên App Desktop, hoặc tự mở cửa sổ ẩn danh (`Ctrl+Shift+N`) truy cập `https://127.0.0.1:8443/login` và đăng nhập bằng tài khoản `child-view`.
+   - Giao diện chỉ cho phép **xem** (chống IDOR & chặn mọi thao tác ghi/sửa/xóa ở phía Server).
+
+> Mẹo demo nhanh 3 giao diện (Phụ huynh, Trẻ Desktop, Trẻ Web) trên cùng 1 máy tính: xem thêm [instruction.md](./instruction.md).
+
+---
+
+### 8.5. Chạy bộ kiểm thử tự động
 
 ```powershell
 # Kiểm tra cú pháp toàn bộ mã nguồn
@@ -326,8 +365,33 @@ Chạy toàn bộ bộ kiểm thử tự động bao phủ Server (`K1–K5`), A
 ```
 
 Hoặc chạy riêng từng nhóm kiểm thử:
+
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_server.py -v
 .\.venv\Scripts\python.exe -m pytest tests\test_agent.py -v
 .\.venv\Scripts\python.exe -m pytest tests\test_e2e_stage3.py -v
 ```
+
+---
+
+### 8.6. Xử lý sự cố thường gặp (Troubleshooting)
+
+- **Trình duyệt cảnh báo kết nối không an toàn (`Your connection is not private`):**
+  Bình thường với chứng chỉ tự ký phòng lab. Bấm **Advanced → Proceed to 127.0.0.1 (unsafe)**, hoặc cài tệp `certs/ca.crt` vào *Trusted Root Certification Authorities* của máy demo.
+- **Không lọc được web / DNS Proxy không bind cổng 53:**
+  Cổng UDP/TCP `53` trên Windows yêu cầu quyền **Administrator**. Đóng App Desktop và mở lại bằng **Run as administrator**, hoặc chạy `scripts\install_service.py` từ PowerShell Admin. Kiểm tra thêm có dịch vụ nào khác đang chiếm cổng `53` không.
+- **Mất mạng sau khi demo hoặc tắt đột ngột:**
+  Khôi phục DNS card mạng về DHCP:
+  ```powershell
+  Set-DnsClientServerAddress -InterfaceAlias "Wi-Fi" -ResetServerAddresses
+  Clear-DnsClientCache
+  ```
+- **App Desktop không khởi động khi click đúp shortcut:**
+  Xem chi tiết lỗi tại log:
+  - `C:\ProgramData\KidGuard\desktop_app.log` (mặc định nếu ghi được vào `ProgramData`)
+  - hoặc `%LOCALAPPDATA%\KidGuard\desktop_app.log` (nếu fallback).
+  Lưu ý: khi chạy qua `pythonw.exe` (không có console), lỗi thường liên quan đến thiếu thư viện Python hoặc cấu hình log; hãy chạy thử `python kidguard_app.py` trong terminal để xem log trực tiếp.
+- **Lỗi xác minh Certificate Pinning hoặc chữ ký HMAC chính sách:**
+  Kiểm tra giá trị `TLS_SERVER_CERT_SHA256` trong `.env` có khớp với `certs/pinning.json` hay không (nhất là sau khi chạy lại `generate_certs.py --force`), và đảm bảo Server cùng Agent dùng chung giá trị `POLICY_HMAC_SECRET`.
+- **Service `OGK-Agent` tự dừng sau ~60 giây:**
+  Đây là hành vi **chống chế độ ẩn (F5)** có chủ đích nếu chưa chạy `agent.tray.tray_app` gửi nhịp tim hiển thị biểu tượng khay hệ thống trong `60` giây đầu. Hãy khởi chạy Tray UI ngay sau `install_service.py start`.
