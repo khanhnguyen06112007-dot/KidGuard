@@ -221,7 +221,9 @@ pip install -r requirements.txt
 
 ### 8.2. Cách 1 (Khuyên dùng — 1 Click): Chạy bằng Ứng dụng Desktop `KidGuard All-in-One`
 
-Phù hợp nhất khi muốn mở toàn bộ hệ thống ngay trên màn hình Desktop mà không cần mở nhiều cửa sổ terminal.
+Phù hợp nhất khi muốn mở nhanh toàn bộ hệ thống ngay trên màn hình Desktop mà không cần mở nhiều cửa sổ terminal. Cách này hỗ trợ cả **demo trên 1 máy** lẫn **demo trên 2 máy (hoặc máy tính + điện thoại)**.
+
+#### A. Cài đặt 1 lần duy nhất (tạo icon trên Desktop)
 
 1. **Tạo biểu tượng chiếc khiên `KidGuard` trên Desktop:**
    ```powershell
@@ -235,14 +237,64 @@ Phù hợp nhất khi muốn mở toàn bộ hệ thống ngay trên màn hình 
    python scripts/build_exe.py --shortcut
    ```
 
-3. **Click đúp biểu tượng `KidGuard` trên Desktop để sử dụng:**
-   Ở lần chạy đầu tiên, `kidguard_app.py` **tự động thực hiện toàn bộ**:
+3. **Cơ chế tự động ở lần chạy đầu tiên:**
+   Khi click đúp icon `KidGuard`, `kidguard_app.py` tự động thực hiện toàn bộ:
    - Sinh chứng chỉ TLS 1.2+ phòng lab (`certs/`) và tạo tệp `.env` với **4 khóa bí mật ngẫu nhiên** + `TLS_SERVER_CERT_SHA256` (nếu chưa có).
-   - Khởi chạy nền `OGK-Server` (FastAPI + Uvicorn TLS 1.2+ tại **`https://127.0.0.1:8443`**) — tự tái sử dụng nếu đã có server đang lắng nghe.
+   - Khởi chạy nền `OGK-Server` (FastAPI + Uvicorn TLS 1.2+) lắng nghe trên **`0.0.0.0:8443`** — tự tái sử dụng nếu đã có server đang chạy.
    - Kết nối tới Windows Service `OGK-Agent` (nếu đã cài), hoặc tự khởi chạy `OGKAgentRuntime` cục bộ (IPC `127.0.0.1:18765`, WebSocket, F1/F2).
    - Mở **Cửa sổ Điều khiển KidGuard** (giao diện Sáng/Tối) kèm biểu tượng khay hệ thống luôn hiển thị (**NT1**).
 
    > **Lưu ý về DNS Proxy cổng 53:** Khi mở bình thường, Server + Agent + Tray UI + kiểm soát thời gian (F1) + kiểm soát ứng dụng hoạt động đầy đủ. Nếu muốn lọc web DNS Proxy tại `127.0.0.1:53`, hãy **chuột phải vào icon `KidGuard` → Run as administrator**.
+
+#### B. Thao tác trên 1 máy (Tất cả trong 1)
+
+Click đúp biểu tượng `KidGuard` trên Desktop → ngay từ **Cửa sổ Điều khiển KidGuard**, bạn có thể:
+- Mở **Dashboard Phụ huynh** (`https://127.0.0.1:8443`).
+- Thao tác trực tiếp các nút dành cho **Trẻ** (**NT3 / NT4 / NT5**), ghép đôi thiết bị bằng mã 8 ký tự.
+- Mở **Giao diện Web Trẻ (`child-view`)** ở chế độ Ẩn danh (tránh đè cookie phiên phụ huynh).
+
+#### C. Thao tác trên 2 máy (Khuyên dùng khi quay demo — Máy 1: Trẻ, Máy 2: Phụ huynh)
+
+Do `kidguard_app.py` tự khởi chạy sẵn `OGK-Server` lắng nghe `0.0.0.0:8443` cùng `OGK-Agent` + `Tray UI` cục bộ, mô hình 2 máy rất gọn:
+- **Máy 1 (Windows — Máy của Trẻ):** Cài repo & chạy App Desktop `KidGuard` (kiêm luôn `OGK-Server` + `OGK-Agent` + `Tray UI`).
+- **Máy 2 (Laptop Windows/macOS/Linux hoặc Điện thoại — Máy của Phụ huynh):** **Không cần cài Python hay clone repo**, chỉ cần trình duyệt web.
+
+Thực hiện theo 5 bước sau:
+
+1. **Bước 1 — Kết nối cùng mạng LAN / Wi-Fi:**
+   - Cho Máy 1 và Máy 2 kết nối cùng một mạng Wi-Fi hoặc LAN.
+   - *Mẹo nếu Wi-Fi trường/quán bật **AP/Client Isolation** chặn các thiết bị thấy nhau:* bật **Mobile Hotspot** trên điện thoại (Máy 2) và cho Máy 1 kết nối vào Hotspot đó.
+
+2. **Bước 2 — Xem IP LAN & mở cổng `8443/TCP` trên Windows Firewall của Máy 1:**
+   ```powershell
+   # 1. Xem địa chỉ IPv4 LAN của Máy 1 (ví dụ: 192.168.1.15)
+   ipconfig
+
+   # 2. Mở PowerShell với quyền Administrator trên Máy 1 (chỉ cần chạy 1 lần)
+   New-NetFirewallRule -DisplayName "KidGuard Server 8443" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow
+   ```
+   *(Tùy chọn: nếu muốn thêm IP LAN vào chứng chỉ TLS SAN để khớp địa chỉ IP, chạy `python scripts/generate_certs.py --ip 192.168.1.15 --force` và cập nhật lại `TLS_SERVER_CERT_SHA256` trong `.env` theo `certs/pinning.json`. Bước này **không bắt buộc** để trình duyệt trên Máy 2 truy cập.)*
+
+3. **Bước 3 — Khởi chạy App Desktop trên Máy 1 (Máy Trẻ):**
+   - Click đúp icon **`KidGuard`** trên Desktop Máy 1.
+   - *(Tùy chọn)* Nếu muốn demo luôn lọc web / SafeSearch qua DNS Proxy cổng `53`, chuột phải icon `KidGuard` → **Run as administrator** và trỏ DNS card mạng Máy 1 sang `127.0.0.1` (xem lệnh ở bước 5 mục 8.3; nhớ khôi phục DHCP sau khi demo xong).
+
+4. **Bước 4 — Mở Dashboard Phụ huynh & ghép đôi từ Máy 2 (Máy Phụ huynh):**
+   - Trên trình duyệt của Máy 2 (Chrome/Edge/Safari), truy cập **`https://<IP-LAN-Máy-1>:8443`** (ví dụ: `https://192.168.1.15:8443`).
+   - Chấp nhận cảnh báo chứng chỉ tự ký phòng lab (*Chrome/Edge: **Advanced → Proceed***; *Safari: **Show Details → visit this website***).
+   - Đăng ký / đăng nhập tài khoản Phụ huynh (mật khẩu ≥ 10 ký tự) → tạo hồ sơ Trẻ → bấm **`Tạo mã ghép 8 ký tự`**.
+   - Quay lại **Máy 1**, bấm nút **`Ghép đôi thiết bị`** trên Cửa sổ Điều khiển `KidGuard` và nhập mã 8 ký tự vừa tạo.
+
+5. **Bước 5 — Trình diễn tương tác thời gian thực giữa 2 máy & dọn dẹp:**
+   - **Máy 2 → Máy 1:** Gửi lệnh khẩn **`Khóa ngay` / `Mở khóa` / `+15 phút`** hoặc chỉnh hạn mức / lịch `7×48` → Máy 1 cập nhật tức thì qua WebSocket (`< 5 giây`).
+   - **Máy 1 → Máy 2:** Bấm gửi **`Xin thêm giờ`** hoặc **`Báo chặn nhầm`** → Máy 2 nhận & duyệt kèm ghi chú → Máy 1 bật hộp thoại phản hồi (**NT3**).
+   - **Kiểm tra minh bạch & xóa dữ liệu:** Máy 2 xem **Báo cáo & Kiểm toán**, hoặc thử nút **`Xóa toàn bộ dữ liệu của con tôi`** (gõ xác nhận **`XOA DU LIEU`**).
+   - *(Tùy chọn)* Gỡ rule Firewall trên Máy 1 sau khi kết thúc demo:
+     ```powershell
+     Remove-NetFirewallRule -DisplayName "KidGuard Server 8443"
+     ```
+
+> **Phân biệt với mô hình tách hẳn Server và Agent trên 2 PC Windows:** Vì `kidguard_app.py` luôn chạy cặp `Server + Agent` cục bộ trên Máy 1, nếu bạn muốn **Máy A chỉ chạy Server** (không có Agent) và **Máy B chỉ chạy Agent** kết nối từ xa qua `OGK_SERVER_URL=https://<IP-Máy-A>:8443` (kèm copy `certs/ca.crt`, `certs/pinning.json` và dùng chung `POLICY_HMAC_SECRET`), hãy sử dụng **Cách 2 (mục 8.3)**.
 
 ---
 
