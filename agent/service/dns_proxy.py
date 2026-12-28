@@ -294,7 +294,7 @@ class LocalDNSProxyServer:
         policy_id: int | None = None,
         on_notification: Callable[[dict[str, Any]], None] | None = None,
         query_log_dedupe_sec: float = 30.0,
-        block_notify_dedupe_sec: float = 3.0,
+        block_notify_dedupe_sec: float = 30.0,
     ) -> None:
         self.engine = engine
         self.host = host

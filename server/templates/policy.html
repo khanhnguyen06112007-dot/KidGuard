@@ -185,7 +185,7 @@
 <script>
 const CHILD_ID = {{ selected_child.id }};
 const CAN_EDIT = {{ 'true' if is_parent_or_admin else 'false' }};
-const state = {{ rules_json | safe }};
+const state = {{ rules | tojson }};
 const DAYS = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
 let isDragging = false;
 let dragTargetValue = 1;
@@ -295,21 +295,27 @@ if (CAN_EDIT) {
     renderScheduleGrid();
   });
 
-  document.getElementById("btn-add-app").addEventListener("click", () => {
+  function commitPendingAppInput() {
     const target = document.getElementById("new-app-list").value === "allowed" ? "allowed_apps" : "blocked_apps";
-    const name = document.getElementById("new-app-name").value.trim();
+    const nameRaw = document.getElementById("new-app-name").value.trim();
     const sha = document.getElementById("new-app-sha").value.trim().toLowerCase() || null;
     const reason = document.getElementById("new-app-reason").value.trim();
-    if (!name) return;
+    if (!nameRaw && !sha) return true;
     if (sha && !/^[0-9a-f]{64}$/.test(sha)) {
       KidGuard.showToast("SHA-256 phải đủ 64 ký tự hex.", "danger");
-      return;
+      return false;
     }
+    const name = nameRaw || `app-${sha.slice(0, 8)}`;
     state.app_rules[target].push({ name, sha256: sha, reason });
     document.getElementById("new-app-name").value = "";
     document.getElementById("new-app-sha").value = "";
     document.getElementById("new-app-reason").value = "";
     renderAppLists();
+    return true;
+  }
+
+  document.getElementById("btn-add-app").addEventListener("click", () => {
+    commitPendingAppInput();
   });
 
   document.getElementById("btn-add-group").addEventListener("click", () => {
@@ -326,6 +332,7 @@ if (CAN_EDIT) {
   });
 
   document.getElementById("btn-save-policy").addEventListener("click", async () => {
+    if (!commitPendingAppInput()) return;
     const splitLines = (id) => document.getElementById(id).value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const payload = {
       rules: {

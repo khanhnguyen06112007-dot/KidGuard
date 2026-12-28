@@ -465,20 +465,44 @@ def show_false_positive_dialog(
     return win
 
 
+_OPEN_BLOCK_DIALOGS: dict[tuple[bool, str], Any] = {}
+
+
 def show_block_explanation_dialog(
     master: Any,
     notif: dict[str, Any],
     *,
     on_report_false_positive: Callable[[str], None] | None = None,
 ) -> Any:
-    """[D1.4] Pop-up giải thích khi ứng dụng hoặc trang web bị chặn."""
+    """[D1.4] Pop-up giải thích khi ứng dụng hoặc trang web bị chặn (gộp trùng theo mục)."""
     tk, _, _ = _import_tk()
     is_app = str(notif.get("type") or "") == "blocked_app"
     subject = str(notif.get("second_level_domain") or notif.get("domain") or notif.get("subject") or "").strip()
     reason = str(notif.get("reason") or "Đang bị chặn theo chính sách.").strip()
     rule_author = str(notif.get("rule_author") or "Phụ huynh").strip() or "Phụ huynh"
 
+    key = (is_app, subject.lower())
+    existing = _OPEN_BLOCK_DIALOGS.get(key)
+    if existing is not None:
+        try:
+            if existing.winfo_exists():
+                existing.lift()
+                return existing
+        except Exception:
+            pass
+        _OPEN_BLOCK_DIALOGS.pop(key, None)
+
     win = _make_toplevel(master, "Đã chặn", 420, 265)
+    _OPEN_BLOCK_DIALOGS[key] = win
+
+    def _close() -> None:
+        _OPEN_BLOCK_DIALOGS.pop(key, None)
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
+    win.protocol("WM_DELETE_WINDOW", _close)
     frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
     frame.pack(fill="both", expand=True)
 
@@ -497,10 +521,10 @@ def show_block_explanation_dialog(
         _styled_button(
             btns,
             "Con nghĩ trang này bị chặn nhầm",
-            lambda: (win.destroy(), on_report_false_positive(subject)),
+            lambda: (_close(), on_report_false_positive(subject)),
             tone="primary",
         ).pack(side="left")
-    _styled_button(btns, "Đóng", win.destroy).pack(side="right")
+    _styled_button(btns, "Đóng", _close).pack(side="right")
     return win
 
 
