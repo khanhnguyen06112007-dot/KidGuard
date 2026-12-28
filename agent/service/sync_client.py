@@ -769,7 +769,24 @@ class SyncClient:
             self.on_server_time(server_time, data.get("clock_skew_sec"))
 
         if auto_sync_policy and (data.get("policy_outdated") or cached_policy is None):
-            data["synced_policy"] = self.fetch_policy()
+            synced = self.fetch_policy()
+            data["synced_policy"] = synced
+            new_ver = int(synced.get("version") or 0)
+            if new_ver != current_version:
+                try:
+                    self._authed_request(
+                        "POST",
+                        "/heartbeat",
+                        json={
+                            "status": status,
+                            "quota_used_sec": max(0, min(86400, int(quota_used_sec))),
+                            "policy_version": new_ver,
+                            "tray_ui_alive": bool(tray_ui_alive),
+                            "client_time": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
+                except Exception as exc:
+                    logger.debug("Không gửi được heartbeat xác nhận policy_version=%s: %s", new_ver, exc)
 
         executed_commands: list[dict[str, Any]] = []
         if dispatch_commands:

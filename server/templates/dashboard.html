@@ -30,8 +30,8 @@
   </div>
   <div class="stat-card">
     <span class="stat-label">Thiết bị</span>
-    <span class="stat-value">{{ active_devices | length }} / {{ devices | length }}</span>
-    <span class="muted">Đang hoạt động</span>
+    <span class="stat-value">{{ online_device_ids | length }} / {{ active_devices | length }}</span>
+    <span class="muted">Đang trực tuyến</span>
   </div>
   <div class="stat-card">
     <span class="stat-label">Hạn mức</span>
@@ -66,7 +66,11 @@
             <span class="badge badge-danger">Đã thu hồi</span>
             {% else %}
             <div style="display: flex; align-items: center; gap: 0.4rem;">
-              <span class="badge badge-success">Hoạt động</span>
+              {% if dev.id in online_device_ids %}
+              <span class="badge badge-success">Trực tuyến</span>
+              {% else %}
+              <span class="badge badge-warning">Ngoại tuyến</span>
+              {% endif %}
               {% if is_parent_or_admin %}
               <button type="button" class="btn btn-sm js-revoke" data-device="{{ dev.id }}" title="Thu hồi">✕</button>
               {% endif %}

@@ -551,3 +551,83 @@ def test_d3_privacy_and_readme_docs_complete() -> None:
         "pytest",
     ):
         assert cmd_marker in readme_text, f"README.md thiếu hướng dẫn lệnh: {cmd_marker}"
+
+
+def test_d4_bugfixes_online_dedup_policy_sync_noise_and_notifications(isolated_app) -> None:
+    """Kiểm chứng hồi quy các bản vá: dedup thiết bị, badge Online/Offline, sync v, lọc rác OS, thông báo lệnh."""
+    from agent.service.app_controller import AppController
+    from server.models import Device
+
+    app = isolated_app["app"]
+    session_factory = isolated_app["session_factory"]
+    tmp_path: Path = isolated_app["tmp_path"]
+
+    # 1) Dedup device_fingerprint khi ghép đôi lại cùng child_id + Dashboard hiện 'Ngoại tuyến' khi không có WS
+    parent = TestClient(app, base_url="https://testserver")
+    reg = parent.post(
+        "/auth/register",
+        json={"email": "fix_parent@example.com", "password": "ParentPass@2026", "full_name": "Bố Sửa Lỗi"},
+    )
+    assert reg.status_code == 201
+    ph = {"X-CSRF-Token": reg.json()["csrf_token"]}
+    child = parent.post("/auth/children", json={"name": "Bé Khoa", "age_group": "6-11"}, headers=ph).json()
+
+    code1 = parent.post("/enroll/code", json={"child_id": child["id"]}, headers=ph).json()["code"]
+    code2 = parent.post("/enroll/code", json={"child_id": child["id"]}, headers=ph).json()["code"]
+
+    agent = TestClient(app, base_url="https://testserver")
+    e1 = agent.post("/enroll", json={"code": code1, "device_fingerprint": "fp-same-machine", "device_name": "VM-Win11"})
+    e2 = agent.post("/enroll", json={"code": code2, "device_fingerprint": "fp-same-machine", "device_name": "VM-Win11"})
+    assert e1.status_code == 201 and e2.status_code == 201
+    d1_id, d2_id = e1.json()["device_id"], e2.json()["device_id"]
+
+    with session_factory() as db:
+        d1 = db.get(Device, d1_id)
+        d2 = db.get(Device, d2_id)
+        assert d1 is not None and d1.revoked is True
+        assert d2 is not None and d2.revoked is False
+
+    dash_html = parent.get(f"/dashboard?child_id={child['id']}").text
+    assert "Ngoại tuyến" in dash_html
+    assert "Đã thu hồi" in dash_html
+
+    # 2) Lọc tiến trình nền Windows khỏi telemetry app_start/app_stop (nhưng vẫn chặn nếu phụ huynh cấu hình)
+    rules = default_policy_rules("6-11")
+    ac = AppController(policy_rules=rules)
+    res_ac = ac.enforce_once(
+        process_list=[
+            {"pid": 100, "name": "RuntimeBroker.exe"},
+            {"pid": 101, "name": "SearchHost.exe"},
+            {"pid": 102, "name": "VBoxTray.exe"},
+            {"pid": 103, "name": "code.exe"},
+        ]
+    )
+    assert res_ac["active_app_names"] == ["code.exe"]
+
+    # 3) handle_command đẩy thông báo parent_command cho add_15m & unlock
+    notifs: list[dict] = []
+    cfg = AgentConfig(
+        data_dir=tmp_path / "notif_agent",
+        server_url="https://127.0.0.1:8443",
+        pinning_path=tmp_path / "pinning.json",
+        server_cert_sha256="",
+        policy_hmac_secret="",
+        ipc_host="127.0.0.1",
+        ipc_port=_free_port(),
+    )
+    rt = OGKAgentRuntime(cfg, enable_dns=False, enable_ws=False, enable_ipc=False, enforce_f5=False)
+    try:
+        orig_push = rt.push_notification
+        rt.push_notification = lambda p: (notifs.append(p), orig_push(p))[1]
+        assert rt.handle_command("add_15m", {"minutes": 15}) is True
+        assert rt.handle_command("unlock", {}) is True
+        cmds = [n.get("command_type") for n in notifs if n.get("type") == "parent_command"]
+        assert cmds == ["add_15m", "unlock"]
+    finally:
+        rt.stop()
+
+    # 4) Template reports.html & child_home.html dùng | tojson an toàn thay cho | safe
+    rep_tmpl = (REPO_ROOT / "server" / "templates" / "reports.html").read_text(encoding="utf-8")
+    child_tmpl = (REPO_ROOT / "server" / "templates" / "child_home.html").read_text(encoding="utf-8")
+    assert "report_json | safe" not in rep_tmpl and "tojson" in rep_tmpl
+    assert "report_json | safe" not in child_tmpl and "tojson" in child_tmpl

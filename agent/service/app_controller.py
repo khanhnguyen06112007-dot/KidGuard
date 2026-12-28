@@ -76,6 +76,64 @@ CRITICAL_OS_PROCESSES: frozenset[str] = frozenset(
     }
 )
 
+# Tiến trình nền Windows Shell / System / VirtualBox chỉ lọc khỏi telemetry F3 (vẫn bị chặn nếu phụ huynh khai báo)
+IGNORED_TELEMETRY_PROCESSES: frozenset[str] = frozenset(
+    {
+        "vssvc.exe",
+        "searchhost.exe",
+        "searchprotocolhost.exe",
+        "searchapp.exe",
+        "runtimebroker.exe",
+        "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe",
+        "textinputhost.exe",
+        "securityhealthsystray.exe",
+        "smartscreen.exe",
+        "msiexec.exe",
+        "logonui.exe",
+        "wmiprvse.exe",
+        "conhost.exe",
+        "dllhost.exe",
+        "backgroundtaskhost.exe",
+        "taskhost.exe",
+        "ngentask.exe",
+        "ucpdmgr.exe",
+        "provtool.exe",
+        "wuauclt.exe",
+        "tiworker.exe",
+        "trustedinstaller.exe",
+        "lsaiso.exe",
+        "memory compression",
+        "vboxservice.exe",
+        "vboxtray.exe",
+        "applicationframehost.exe",
+        "lockapp.exe",
+        "widgets.exe",
+        "phoneexperiencehost.exe",
+        "systemsettings.exe",
+        "monotificationux.exe",
+        "compkgsrv.exe",
+        "msedgewebview2.exe",
+        "aggregatorhost.exe",
+        "crossdeviceresume.exe",
+        "dataexchangehost.exe",
+        "dashost.exe",
+        "sppsvc.exe",
+        "wudfhost.exe",
+        "unsecapp.exe",
+        "werfault.exe",
+        "consent.exe",
+        "wlanext.exe",
+        "upfc.exe",
+        "usocoreworker.exe",
+        "mousocoreworker.exe",
+        "silcollector.exe",
+        "tabtip.exe",
+        "crashpad_handler.exe",
+        "openconsole.exe",
+    }
+)
+
 
 def compute_file_sha256(
     exe_path: Path | str | None,
@@ -410,7 +468,7 @@ class AppController:
                 continue
             key = dec.name.lower()
             if dec.allowed:
-                if dec.matched_by not in ("os_protected", "self"):
+                if dec.matched_by not in ("os_protected", "self") and key not in IGNORED_TELEMETRY_PROCESSES:
                     seen_allowed[key] = dec.name
                 continue
 

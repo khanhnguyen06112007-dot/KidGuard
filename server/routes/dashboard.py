@@ -26,6 +26,7 @@ from server.security import (
     list_authorized_devices,
     scope_child_owned_query,
 )
+from server.ws_manager import ws_manager
 from shared.constants import DOMAIN_CATEGORIES, NT6_EXEMPT_DOMAINS
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -195,6 +196,7 @@ def dashboard_home(
                 "csrf_token": session.csrf_token,
                 "selected_child": selected_child,
                 "report": report,
+                "report_dict": report.model_dump(mode="json"),
                 "report_json": report.model_dump_json(),
                 "policy": active_policy,
                 "rules": policy_rules,
@@ -208,6 +210,13 @@ def dashboard_home(
         list_authorized_devices(db, user, child_id=selected_child.id)
         if selected_child is not None
         else []
+    )
+    online_device_ids = {d.id for d in devices if not d.revoked and ws_manager.is_online(d.id)}
+    devices.sort(
+        key=lambda d: (
+            0 if d.id in online_device_ids else (1 if not d.revoked else 2),
+            -(d.last_heartbeat.timestamp() if d.last_heartbeat else 0.0),
+        )
     )
     requests_list: list[ChildRequest] = []
     if selected_child is not None:
@@ -242,6 +251,7 @@ def dashboard_home(
             "selected_child": selected_child,
             "devices": devices,
             "active_devices": active_devices,
+            "online_device_ids": online_device_ids,
             "active_policy": active_policy,
             "policy_rules": policy_rules,
             "pending_requests": pending_requests,
@@ -353,6 +363,7 @@ def child_reports_page(
             "selected_child": child,
             "days": days,
             "report": report,
+            "report_dict": report.model_dump(mode="json"),
             "report_json": report.model_dump_json(),
             "audit_items": audit_items,
             "audit_total": audit_total,

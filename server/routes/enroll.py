@@ -159,10 +159,28 @@ def enroll_device(
                 detail="Chưa cấu hình AES_GCM_KEY_B64 để mã hóa thông tin thiết bị.",
             )
 
+    fp = payload.device_fingerprint.strip()
+    if fp:
+        existing_same_fp = (
+            db.execute(
+                select(Device).where(
+                    Device.child_id == code_entry.child_id,
+                    Device.device_fingerprint == fp,
+                    Device.revoked.is_(False),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for old_dev in existing_same_fp:
+            old_dev.revoked = True
+            old_dev.revoked_at = now_utc
+            db.add(old_dev)
+
     device = Device(
         child_id=code_entry.child_id,
         name=payload.device_name.strip() or "Windows PC",
-        device_fingerprint=payload.device_fingerprint.strip(),
+        device_fingerprint=fp,
         secret_hash=hash_secret_sha256(device_secret),
         refresh_token_hash=hash_secret_sha256(refresh_token),
         encrypted_metadata=encrypted_metadata,

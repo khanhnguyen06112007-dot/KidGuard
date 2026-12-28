@@ -30,6 +30,7 @@ from agent.tray.dialogs import (
     show_extra_time_request_dialog,
     show_false_positive_dialog,
     show_grace_period_dialog,
+    show_parent_command_dialog,
     show_quota_warning_dialog,
     show_request_feedback_dialog,
     show_time_status_dialog,
@@ -174,7 +175,7 @@ class KidGuardTrayApp:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Ghép đôi thiết bị", lambda _i, _m: self._ui_queue.put(("open_enroll", None))),
             pystray.MenuItem("Mở bảng điều khiển", lambda _i, _m: self._ui_queue.put(("show_panel", None))),
-            pystray.MenuItem("Thoát", lambda _i, _m: self._ui_queue.put(("quit", None))),
+            pystray.MenuItem("Tắt KidGuard...", lambda _i, _m: self._ui_queue.put(("confirm_quit", None))),
         )
         return pystray.Icon("KidGuard", create_tray_icon_image("active"), "KidGuard", menu)
 
@@ -220,7 +221,7 @@ class KidGuardTrayApp:
         except Exception:
             pass
         _center_window(root, 360, 415)
-        root.protocol("WM_DELETE_WINDOW", lambda: self._ui_queue.put(("quit", None)))
+        root.protocol("WM_DELETE_WINDOW", self._minimize_panel_to_tray)
 
         top = tk.Frame(root, bg=PALETTE["bg"], padx=18, pady=14)
         top.pack(fill="x")
@@ -305,8 +306,8 @@ class KidGuardTrayApp:
 
         tk.Button(
             body,
-            text="Thoát",
-            command=lambda: self._ui_queue.put(("quit", None)),
+            text="Thu gọn xuống khay",
+            command=self._minimize_panel_to_tray,
             bg=PALETTE["tile"],
             fg=PALETTE["muted"],
             relief="flat",
@@ -319,6 +320,25 @@ class KidGuardTrayApp:
         self._update_panel_labels()
         root.deiconify()
         root.lift()
+
+    def _minimize_panel_to_tray(self) -> None:
+        if self._root is not None:
+            self._root.withdraw()
+            self._notify_balloon(
+                "KidGuard vẫn đang bảo vệ",
+                "Nhấp vào biểu tượng khiên ở khay hệ thống để mở lại bảng điều khiển (NT1).",
+            )
+
+    def _confirm_quit(self) -> None:
+        from tkinter import messagebox
+
+        ok = messagebox.askyesno(
+            "KidGuard — Xác nhận tắt",
+            "Tắt KidGuard sẽ dừng bảo vệ và gửi cảnh báo tới phụ huynh (F5).\nBạn có chắc chắn muốn tắt?",
+            parent=self._root,
+        )
+        if ok:
+            self.shutdown()
 
     def _toggle_panel_theme(self) -> None:
         toggle_theme_name()
@@ -381,6 +401,11 @@ class KidGuardTrayApp:
             elif action == "open_enroll":
                 show_enrollment_dialog(self._root, self.ipc_client)
 
+            elif action == "confirm_quit":
+                self._confirm_quit()
+                if self._root is None:
+                    return
+
             elif action == "quit":
                 self.shutdown()
                 return
@@ -417,6 +442,13 @@ class KidGuardTrayApp:
                 rule_author=fmt["rule_author"],
                 on_request_extra_time=lambda: show_extra_time_request_dialog(self._root, self.ipc_client),
             )
+            return
+
+        if ntype == "parent_command":
+            if str(notif.get("command_type") or "") in ("add_15m", "unlock"):
+                show_parent_command_dialog(self._root, notif)
+                return
+            self._notify_balloon(fmt["title"], fmt["reason"])
             return
 
         self._notify_balloon(fmt["title"], fmt["reason"])

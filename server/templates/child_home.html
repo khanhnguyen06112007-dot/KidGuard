@@ -141,7 +141,7 @@
 
 {% block scripts %}
 <script>
-const CHILD_REPORT = {{ report_json | safe }};
+const CHILD_REPORT = {{ report_dict | tojson }};
 KidGuard.renderSvgBarChart("child-chart-daily", CHILD_REPORT.daily_usage || [], "date", "duration_minutes", "#34d399");
 </script>
 {% endblock %}

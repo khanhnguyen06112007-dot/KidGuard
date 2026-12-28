@@ -525,3 +525,35 @@ def show_request_feedback_dialog(master: Any, req_item: dict[str, Any]) -> Any:
     btns.pack(fill="x", side="bottom")
     _styled_button(btns, "Đóng", win.destroy).pack(side="right")
     return win
+
+
+def show_parent_command_dialog(master: Any, notif: dict[str, Any]) -> Any:
+    """Thông báo nổi khi phụ huynh gửi lệnh cộng giờ hoặc mở khóa từ Dashboard."""
+    tk, _, _ = _import_tk()
+    cmd = str(notif.get("command_type") or notif.get("subject") or "").strip()
+    if cmd == "add_15m":
+        minutes = int(notif.get("minutes") or 15)
+        title = f"Đã cộng +{minutes} phút"
+        color = PALETTE["success"]
+        icon = "⏱️"
+    elif cmd == "unlock":
+        title = "Đã mở khóa"
+        color = PALETTE["success"]
+        icon = "🔓"
+    else:
+        title = "Thông báo từ phụ huynh"
+        color = PALETTE["primary"]
+        icon = "🛡️"
+
+    reason = str(notif.get("reason") or "Phụ huynh vừa cập nhật thời gian sử dụng.").strip()
+    win = _make_toplevel(master, title, 380, 195)
+    frame = tk.Frame(win, bg=PALETTE["bg"], padx=20, pady=18)
+    frame.pack(fill="both", expand=True)
+
+    tk.Label(frame, text=f"{icon} {title}", font=("Segoe UI", 13, "bold"), fg=color, bg=PALETTE["bg"]).pack(anchor="w")
+    tk.Label(frame, text=reason, font=("Segoe UI", 10), fg=PALETTE["text"], bg=PALETTE["bg"], wraplength=330, justify="left").pack(anchor="w", pady=(10, 12))
+
+    btns = tk.Frame(frame, bg=PALETTE["bg"])
+    btns.pack(fill="x", side="bottom")
+    _styled_button(btns, "Đóng", win.destroy).pack(side="right")
+    return win

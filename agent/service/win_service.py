@@ -238,16 +238,43 @@ class OGKAgentRuntime:
 
     def handle_command(self, command_type: str, payload: dict[str, Any]) -> bool:
         if command_type == "lock_now":
-            self.time_enforcer.trigger_manual_lock(
-                str(payload.get("reason") or "Phụ huynh yêu cầu khóa máy ngay.")
+            reason = str(payload.get("reason") or "Phụ huynh yêu cầu khóa máy ngay.")
+            self.push_notification(
+                {
+                    "type": "parent_command",
+                    "command_type": "lock_now",
+                    "subject": "lock_now",
+                    "reason": reason,
+                    "rule_author": "Phụ huynh",
+                }
             )
+            self.time_enforcer.trigger_manual_lock(reason)
             return True
         if command_type == "unlock":
             self.time_enforcer.trigger_unlock()
+            self.push_notification(
+                {
+                    "type": "parent_command",
+                    "command_type": "unlock",
+                    "subject": "unlock",
+                    "reason": "Phụ huynh đã mở khóa thiết bị cho em tiếp tục sử dụng.",
+                    "rule_author": "Phụ huynh",
+                }
+            )
             return True
         if command_type == "add_15m":
             minutes = int(payload.get("minutes", 15))
             self.time_enforcer.add_bonus_minutes(minutes)
+            self.push_notification(
+                {
+                    "type": "parent_command",
+                    "command_type": "add_15m",
+                    "subject": "add_15m",
+                    "minutes": minutes,
+                    "reason": f"Phụ huynh vừa cộng thêm {minutes} phút sử dụng hôm nay.",
+                    "rule_author": "Phụ huynh",
+                }
+            )
             return True
         if command_type == "wipe_local_data":
             self.time_enforcer.reset_local_data()
@@ -431,6 +458,12 @@ class OGKAgentRuntime:
                             "rule_author": "Hệ thống (F5)",
                         }
                     )
+                    try:
+                        self.store.enqueue_event("quota_warning", "tray_ui_stopped_f5", 0)
+                        if self.sync_client is not None:
+                            self.sync_client.flush_offline_events()
+                    except Exception as exc:
+                        logger.debug("Không đẩy được cảnh báo F5 lên server: %s", exc)
                     self.request_stop(str(wd["stop_reason"]))
                     break
 

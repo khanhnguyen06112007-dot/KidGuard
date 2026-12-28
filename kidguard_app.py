@@ -79,6 +79,7 @@ from agent.tray.dialogs import (
     show_extra_time_request_dialog,
     show_false_positive_dialog,
     show_grace_period_dialog,
+    show_parent_command_dialog,
     show_quota_warning_dialog,
     show_request_feedback_dialog,
     show_time_status_dialog,
@@ -1061,14 +1062,12 @@ class KidGuardDesktopApp:
                 child.destroy()
 
         screen_h = root.winfo_screenheight()
-        win_w = 460
-        win_h = min(678, max(640, screen_h - 80))
+        win_w = 480
 
         root.title("KidGuard · All-in-One")
         root.configure(bg=t["bg"])
         root.resizable(False, False)
         self._apply_window_icon()
-        _center_window(root, win_w, win_h)
         _apply_windows_titlebar_theme(root, is_dark)
         # Bấm X chỉ thu gọn xuống khay hệ thống để đảm bảo biểu tượng luôn hiện (NT1)
         root.protocol("WM_DELETE_WINDOW", self._minimize_to_tray)
@@ -1347,6 +1346,10 @@ class KidGuardDesktopApp:
         ).grid(row=0, column=1, sticky="nsew", padx=(4, 0))
 
         self._update_labels()
+        root.update_idletasks()
+        req_h = root.winfo_reqheight()
+        win_h = min(max(620, screen_h - 48), max(680, req_h + 14))
+        _center_window(root, win_w, win_h)
         root.deiconify()
         root.lift()
 
@@ -1360,8 +1363,10 @@ class KidGuardDesktopApp:
         t = self._theme()
         canvas.delete("all")
         _draw_rounded_rect(canvas, 1, 1, w - 1, h - 1, 10, fill=t["surface_alt"], outline=t["border"], width=1)
-        canvas.create_text(12, h / 2.0, text="Máy 2 (LAN):", font=("Segoe UI", 8, "bold"), fill=t["muted"], anchor="w")
-        canvas.create_text(86, h / 2.0, text=url, font=("Consolas", 8, "bold"), fill=t["text_secondary"], anchor="w")
+        lbl_id = canvas.create_text(12, h / 2.0, text="LAN:", font=("Segoe UI", 8, "bold"), fill=t["muted"], anchor="w")
+        bbox = canvas.bbox(lbl_id)
+        url_x = (bbox[2] + 8) if bbox else 48
+        canvas.create_text(url_x, h / 2.0, text=url, font=("Consolas", 8, "bold"), fill=t["text_secondary"], anchor="w")
         if self._copy_btn is not None and self._copy_btn.winfo_exists():
             canvas.create_window(w - 6, h / 2.0, window=self._copy_btn, anchor="e")
 
@@ -1687,6 +1692,12 @@ class KidGuardDesktopApp:
                 rule_author=fmt["rule_author"],
                 on_request_extra_time=lambda: show_extra_time_request_dialog(self._root, self.ipc_client),
             )
+            return
+        if ntype == "parent_command":
+            if str(notif.get("command_type") or "") in ("add_15m", "unlock"):
+                show_parent_command_dialog(self._root, notif)
+                return
+            self._notify_balloon(fmt["title"], fmt["reason"])
             return
         self._notify_balloon(fmt["title"], fmt["reason"])
 

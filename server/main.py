@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ssl
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -23,6 +24,21 @@ async def lifespan(_app: FastAPI):
     init_db()
     with SessionLocal() as db:
         seed_domain_categories(db)
+    if sys.platform == "win32":
+        loop = asyncio.get_running_loop()
+
+        def _win_exc_handler(ev_loop, context):
+            exc = context.get("exception")
+            msg = str(context.get("message") or "")
+            if (
+                isinstance(exc, ConnectionResetError)
+                and getattr(exc, "winerror", None) == 10054
+                and "_call_connection_lost" in msg
+            ):
+                return
+            ev_loop.default_exception_handler(context)
+
+        loop.set_exception_handler(_win_exc_handler)
     stop_event = asyncio.Event()
     cleanup_task = asyncio.create_task(
         retention_cleanup_loop(
