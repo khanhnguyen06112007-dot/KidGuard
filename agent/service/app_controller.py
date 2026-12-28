@@ -131,6 +131,10 @@ IGNORED_TELEMETRY_PROCESSES: frozenset[str] = frozenset(
         "tabtip.exe",
         "crashpad_handler.exe",
         "openconsole.exe",
+        "shellhost.exe",
+        "memcompression",
+        "nissrv.exe",
+        "microsoftedgeupdate.exe",
     }
 )
 

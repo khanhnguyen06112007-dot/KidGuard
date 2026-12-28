@@ -46,6 +46,44 @@ from agent.tray.transparency_ui import open_transparency_window
 
 logger = logging.getLogger("ogk_agent.tray")
 
+
+def _acquire_single_instance_mutex(name: str = "Local\\KidGuardTrayUI") -> int | None:
+    """Giữ Named Mutex trên Windows để tránh mở 2 tiến trình Tray UI trùng lặp."""
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.CreateMutexW(None, False, name)
+    if not handle:
+        return 0
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(handle)
+        return None
+    return int(handle)
+
+
+def _release_single_instance_mutex(handle: int | None) -> None:
+    if sys.platform != "win32" or not handle:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+    except Exception:
+        pass
+
+
 STATE_COLORS: dict[str, str] = {
     "active": "#10B981",
     "warning": "#F59E0B",
@@ -129,6 +167,7 @@ class KidGuardTrayApp:
         self._panel_detail_var: Any = None
         self._current_state: str = "active"
         self._latest_status: dict[str, Any] | None = None
+        self._instance_mutex: int | None = None
 
         self.controller = TrayController(
             self.ipc_client,
@@ -455,6 +494,10 @@ class KidGuardTrayApp:
 
     def run(self) -> int:
         """Khởi chạy Tray UI."""
+        self._instance_mutex = _acquire_single_instance_mutex()
+        if self._instance_mutex is None:
+            logger.info("KidGuard Tray UI đã chạy sẵn; bỏ qua phiên trùng lặp.")
+            return 0
         import tkinter as tk
 
         self._root = tk.Tk()
@@ -516,6 +559,8 @@ class KidGuardTrayApp:
                 pass
             self._root = None
         self.ipc_client.close()
+        _release_single_instance_mutex(self._instance_mutex)
+        self._instance_mutex = None
 
 
 def main(argv: list[str] | None = None) -> int:
