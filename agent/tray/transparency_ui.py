@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent.tray.dialogs import PALETTE, _center_window, _import_tk, _styled_button
+from agent.tray.dialogs import (
+    PALETTE,
+    _center_window,
+    _import_tk,
+    _styled_button,
+    apply_window_icon,
+)
 from agent.tray.ipc_client import (
     IPCClient,
     IPCClientError,
@@ -39,6 +45,7 @@ def open_transparency_window(master: Any, ipc_client: IPCClient, days: int = 7) 
     tk, ttk, _ = _import_tk()
     win = tk.Toplevel(master)
     win.title("KidGuard · Hôm nay em đã dùng gì")
+    apply_window_icon(win)
     win.configure(bg=PALETTE["bg"])
     win.minsize(680, 520)
     try:

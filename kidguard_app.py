@@ -74,6 +74,7 @@ from agent.tray.dialogs import (
     PALETTE,
     _center_window,
     get_theme_name,
+    set_windows_app_id,
     show_block_explanation_dialog,
     show_enrollment_dialog,
     show_extra_time_request_dialog,
@@ -1037,7 +1038,7 @@ class KidGuardDesktopApp:
             icon_file = RUNTIME_ROOT / "assets" / "kidguard.ico"
         if icon_file.is_file():
             try:
-                self._root.iconbitmap(str(icon_file))
+                self._root.iconbitmap(default=str(icon_file))
             except Exception:
                 pass
 
@@ -1703,6 +1704,7 @@ class KidGuardDesktopApp:
 
     def run(self) -> int:
         _enable_windows_hidpi()
+        set_windows_app_id("OpenGuardKids.KidGuard.Desktop")
         import tkinter as tk
 
         self._root = tk.Tk()

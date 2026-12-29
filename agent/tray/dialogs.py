@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import socket
+import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from agent.tray.ipc_client import IPCClient, IPCClientError, format_duration_vi
@@ -76,10 +78,40 @@ def _center_window(win: Any, width: int, height: int) -> None:
     win.geometry(f"{width}x{height}+{x}+{y}")
 
 
+_ICON_PATH = Path(__file__).resolve().parents[2] / "assets" / "kidguard.ico"
+
+
+def set_windows_app_id(app_id: str = "OpenGuardKids.KidGuard.TrayUI") -> None:
+    """Đặt AppUserModelID để Windows Taskbar hiển thị icon KidGuard thay vì icon Python."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except Exception:
+        pass
+
+
+def apply_window_icon(win: Any, *, as_default: bool = False) -> bool:
+    """Gắn icon assets/kidguard.ico lên thanh tiêu đề và Taskbar của cửa sổ Tkinter."""
+    if not _ICON_PATH.is_file():
+        return False
+    try:
+        if as_default:
+            win.iconbitmap(default=str(_ICON_PATH))
+        else:
+            win.iconbitmap(str(_ICON_PATH))
+        return True
+    except Exception:
+        return False
+
+
 def _make_toplevel(master: Any, title: str, width: int, height: int, topmost: bool = True) -> Any:
     tk, _, _ = _import_tk()
     win = tk.Toplevel(master)
     win.title(f"KidGuard · {title}")
+    apply_window_icon(win)
     win.configure(bg=PALETTE["bg"])
     win.resizable(False, False)
     try:

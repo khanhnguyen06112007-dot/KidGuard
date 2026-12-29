@@ -25,7 +25,9 @@ from agent.service.time_enforcer import lock_active_user_session
 from agent.tray.dialogs import (
     PALETTE,
     _center_window,
+    apply_window_icon,
     get_theme_name,
+    set_windows_app_id,
     show_block_explanation_dialog,
     show_enrollment_dialog,
     show_extra_time_request_dialog,
@@ -502,7 +504,9 @@ class KidGuardTrayApp:
             return 0
         import tkinter as tk
 
+        set_windows_app_id("OpenGuardKids.KidGuard.TrayUI")
         self._root = tk.Tk()
+        apply_window_icon(self._root, as_default=True)
         if self.show_panel_on_start:
             self._build_control_panel()
         else:

@@ -200,12 +200,21 @@ async def review_request(
             if child is not None:
                 active = get_or_create_active_policy(db, child, actor=user, ip_address=client_ip)
                 rules = json.loads(active.rules_json)
-                if "." in req_obj.subject:
+                subj = req_obj.subject.strip()
+                subj_low = subj.lower()
+                is_app = subj_low.endswith((".exe", ".msi", ".bat", ".cmd", ".lnk")) or ("." not in subj_low)
+                if not is_app:
                     dom_rules = rules.setdefault("domain_rules", {})
+                    orig_blocked = list(dom_rules.get("blocked_domains", []))
+                    new_blocked = [d for d in orig_blocked if str(d).strip().lower() != subj_low]
+                    removed_block = len(new_blocked) != len(orig_blocked)
+                    dom_rules["blocked_domains"] = new_blocked
                     allowed = list(dom_rules.get("allowed_domains", []))
-                    if req_obj.subject not in allowed:
-                        allowed.append(req_obj.subject)
+                    added_allow = not any(str(d).strip().lower() == subj_low for d in allowed)
+                    if added_allow:
+                        allowed.append(subj_low)
                         dom_rules["allowed_domains"] = allowed
+                    if removed_block or added_allow:
                         _create_new_policy_version(
                             db=db,
                             child=child,
@@ -213,19 +222,29 @@ async def review_request(
                             actor=user,
                             ip_address=client_ip,
                             action="policy.allow_from_request",
-                            note=f"Duyệt chặn nhầm #{req_obj.id}: {req_obj.subject}",
+                            note=f"Duyệt chặn nhầm #{req_obj.id}: {subj}",
                         )
                 else:
                     app_rules = rules.setdefault("app_rules", {})
+                    orig_blocked = list(app_rules.get("blocked_apps", []))
+                    new_blocked = [
+                        it
+                        for it in orig_blocked
+                        if str((it.get("name") if isinstance(it, dict) else it) or "").strip().lower() != subj_low
+                    ]
+                    removed_block = len(new_blocked) != len(orig_blocked)
+                    app_rules["blocked_apps"] = new_blocked
                     allowed_apps = list(app_rules.get("allowed_apps", []))
-                    if not any(
-                        str(item.get("name", "")).lower() == req_obj.subject.lower()
-                        for item in allowed_apps
-                    ):
+                    added_allow = not any(
+                        str((it.get("name") if isinstance(it, dict) else it) or "").strip().lower() == subj_low
+                        for it in allowed_apps
+                    )
+                    if added_allow:
                         allowed_apps.append(
-                            {"name": req_obj.subject, "sha256": None, "reason": "Phụ huynh cho phép"}
+                            {"name": subj, "sha256": None, "reason": "Phụ huynh cho phép"}
                         )
                         app_rules["allowed_apps"] = allowed_apps
+                    if removed_block or added_allow:
                         _create_new_policy_version(
                             db=db,
                             child=child,
@@ -233,7 +252,7 @@ async def review_request(
                             actor=user,
                             ip_address=client_ip,
                             action="policy.allow_from_request",
-                            note=f"Duyệt chặn nhầm #{req_obj.id}: {req_obj.subject}",
+                            note=f"Duyệt chặn nhầm #{req_obj.id}: {subj}",
                         )
 
     write_audit_log(

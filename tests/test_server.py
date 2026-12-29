@@ -574,20 +574,32 @@ def test_child_requests_nt3_and_parent_review(server_env):
 
     with agent.websocket_connect(f"/ws/agent/{dev_id}?token={dev_tok}") as ws:
         ws.receive_json()  # connected
+        # Seed blocked domain & blocked app to verify auto_allow removes them from blocklists
+        cur_pol = pa.get(f"/policy/children/{ca_id}").json()
+        seed_rules = dict(cur_pol["rules"])
+        seed_rules["domain_rules"]["blocked_domains"] = ["example.com"]
+        seed_rules["app_rules"]["blocked_apps"] = [{"name": "charmap.exe", "sha256": None, "reason": "Test"}]
+        assert pa.put(f"/policy/children/{ca_id}", json={"rules": seed_rules, "note": "Seed block"}, headers=h_a).status_code == 200
+
         r1 = agent.post("/requests", json={"request_type": "extra_time", "requested_minutes": 15, "reason": "Bai tap"}, headers=h_dev).json()
         r2 = agent.post("/requests", json={"request_type": "false_positive", "subject": "www.math.example.com", "reason": "Hoc toan"}, headers=h_dev).json()
+        r3 = agent.post("/requests", json={"request_type": "false_positive", "subject": "charmap.exe", "reason": "Can dung"}, headers=h_dev).json()
         assert r2["subject"] == "example.com"
 
         assert pa.post(f"/requests/{r1['id']}/review", json={"decision": "approved", "parent_note": "OK", "grant_minutes": 15}, headers=h_a).status_code == 200
         cmd_frame = ws.receive_json()
         assert cmd_frame["command_type"] == "add_15m" and cmd_frame["payload"]["minutes"] == 15
 
-        assert pa.post(f"/requests/{r2['id']}/review", json={"decision": "approved", "parent_note": "Mo chan", "auto_allow": True}, headers=h_a).status_code == 200
+        assert pa.post(f"/requests/{r2['id']}/review", json={"decision": "approved", "parent_note": "Mo chan web", "auto_allow": True}, headers=h_a).status_code == 200
+        assert pa.post(f"/requests/{r3['id']}/review", json={"decision": "approved", "parent_note": "Mo chan app", "auto_allow": True}, headers=h_a).status_code == 200
         pol = agent.get("/policy", headers=h_dev).json()
         assert "example.com" in pol["rules"]["domain_rules"]["allowed_domains"]
+        assert "example.com" not in pol["rules"]["domain_rules"]["blocked_domains"]
+        assert not any(it.get("name", "").lower() == "charmap.exe" for it in pol["rules"]["app_rules"]["blocked_apps"])
+        assert any(it.get("name", "").lower() == "charmap.exe" for it in pol["rules"]["app_rules"]["allowed_apps"])
 
         dev_reqs = agent.get("/requests/device", headers=h_dev).json()
-        assert dev_reqs["total"] == 2 and all(r["status"] == "approved" for r in dev_reqs["items"])
+        assert dev_reqs["total"] == 3 and all(r["status"] == "approved" for r in dev_reqs["items"])
 
 
 def test_reports_f3_nt5_consistency(server_env):
