@@ -58,6 +58,25 @@ def get_system_idle_seconds() -> float:
         return 0.0
 
 
+def is_running_in_session_zero() -> bool:
+    """Kiểm tra tiến trình hiện tại có đang chạy trong Session 0 (LocalSystem Service) không."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        proc_session = wintypes.DWORD(0)
+        if kernel32.ProcessIdToSessionId(
+            kernel32.GetCurrentProcessId(), ctypes.byref(proc_session)
+        ):
+            return proc_session.value == 0
+        return False
+    except Exception:
+        return False
+
+
 def is_session_locked() -> bool:
     """Kiểm tra màn hình/phiên người dùng có đang bị khóa (tương thích Session 0)."""
     if sys.platform != "win32":
@@ -95,19 +114,27 @@ def is_session_locked() -> bool:
                     wtsapi32.WTSFreeMemory(buf)
 
         # Kiểm tra bổ sung bằng OpenInputDesktop khi chạy ở phiên tương tác (không phải Session 0)
-        proc_session = wintypes.DWORD(0)
-        in_session_zero = False
-        if kernel32.ProcessIdToSessionId(
-            kernel32.GetCurrentProcessId(), ctypes.byref(proc_session)
-        ):
-            in_session_zero = proc_session.value == 0
-
-        if not in_session_zero:
+        if not is_running_in_session_zero():
             DESKTOP_SWITCHDESKTOP = 0x0100
+            UOI_NAME = 2
             hdesk = user32.OpenInputDesktop(0, False, DESKTOP_SWITCHDESKTOP)
             if not hdesk:
                 return True
-            user32.CloseDesktop(hdesk)
+            try:
+                buf_len = wintypes.DWORD(0)
+                name_buf = ctypes.create_unicode_buffer(256)
+                if user32.GetUserObjectInformationW(
+                    hdesk,
+                    UOI_NAME,
+                    name_buf,
+                    ctypes.sizeof(name_buf),
+                    ctypes.byref(buf_len),
+                ):
+                    desk_name = name_buf.value.strip()
+                    if desk_name and desk_name.lower() != "default":
+                        return True
+            finally:
+                user32.CloseDesktop(hdesk)
         return False
     except Exception:
         return False
@@ -131,13 +158,11 @@ def lock_active_user_session() -> dict[str, Any]:
         wtsapi32 = ctypes.windll.wtsapi32
 
         proc_session = wintypes.DWORD(0)
-        in_session_zero = False
-        if kernel32.ProcessIdToSessionId(
+        kernel32.ProcessIdToSessionId(
             kernel32.GetCurrentProcessId(), ctypes.byref(proc_session)
-        ):
-            in_session_zero = proc_session.value == 0
+        )
 
-        if in_session_zero:
+        if is_running_in_session_zero():
             console_session_id = kernel32.WTSGetActiveConsoleSessionId()
             if console_session_id == 0xFFFFFFFF:
                 return {
@@ -190,6 +215,7 @@ class TimeEnforcer:
         on_notification: Callable[[dict[str, Any]], None] | None = None,
         monotonic_fn: Callable[[], float] = time.monotonic,
         local_now_fn: Callable[[], datetime] | None = None,
+        relock_cooldown_sec: float = 3.0,
     ) -> None:
         self.store = store
         self._policy_rules: dict[str, Any] = dict(policy_rules or default_policy_rules())
@@ -215,6 +241,8 @@ class TimeEnforcer:
         self._locked: bool = False
         self._lock_source: str = "none"
         self._lock_reason: str = ""
+        self._relock_cooldown_sec: float = max(0.5, float(relock_cooldown_sec))
+        self._last_lock_call_mono: float = -9999.0
         self._offline_expired: bool = False
         self._offline_expired_reason: str = ""
 
@@ -579,12 +607,20 @@ class TimeEnforcer:
             windows.append(f"{_fmt_slot(start_slot)} - 24:00")
         return windows
 
-    def _engage_lock(self, source: str, reason: str, event_subject: str) -> None:
+    def _engage_lock(
+        self,
+        source: str,
+        reason: str,
+        event_subject: str,
+        *,
+        force_lock: bool = False,
+    ) -> None:
         already_same = self._locked and self._lock_source == source
         self._locked = True
         self._lock_source = source
         self._lock_reason = reason
         if not already_same:
+            self._last_lock_call_mono = float(self._monotonic_fn())
             try:
                 self._lock_fn()
             except Exception as exc:
@@ -601,15 +637,34 @@ class TimeEnforcer:
                     "ts": _utc_now().isoformat(),
                 }
             )
+        elif force_lock:
+            self._last_lock_call_mono = float(self._monotonic_fn())
+            try:
+                self._lock_fn()
+            except Exception as exc:
+                logger.warning("lock_fn thất bại (%s): %s", source, exc)
 
     def _clear_lock(self) -> None:
         self._locked = False
         self._lock_source = "none"
         self._lock_reason = ""
+        self._last_lock_call_mono = -9999.0
+
+    def _enforce_active_lock_if_unlocked(self, now_mono: float) -> None:
+        """Khóa lại nếu phiên người dùng đã mở khóa trong khi trạng thái vẫn đang bị khóa."""
+        if not self._locked:
+            return
+        _, sess_locked = self._sample_activity(now_mono)
+        if not sess_locked and (now_mono - self._last_lock_call_mono) >= self._relock_cooldown_sec:
+            self._last_lock_call_mono = now_mono
+            try:
+                self._lock_fn()
+            except Exception as exc:
+                logger.warning("lock_fn khóa lại thất bại (%s): %s", self._lock_source, exc)
 
     def trigger_manual_lock(self, reason: str = "Phụ huynh yêu cầu khóa máy ngay.") -> None:
         with self._lock:
-            self._engage_lock("manual", reason, "parent_lock_now")
+            self._engage_lock("manual", reason, "parent_lock_now", force_lock=True)
 
     def trigger_unlock(self) -> None:
         with self._lock:
@@ -693,6 +748,7 @@ class TimeEnforcer:
                     self._offline_expired_reason,
                     "offline_expired",
                 )
+                self._enforce_active_lock_if_unlocked(now_mono)
                 return self.get_status(local_dt=local_dt)
 
             within_schedule = self.is_within_schedule(local_dt)
@@ -702,12 +758,14 @@ class TimeEnforcer:
                     "Ngoài khung giờ cho phép theo lịch tuần 7x48.",
                     "outside_schedule",
                 )
+                self._enforce_active_lock_if_unlocked(now_mono)
                 return self.get_status(local_dt=local_dt)
 
             if self._lock_source == "schedule":
                 self._clear_lock()
 
             if self._lock_source == "manual":
+                self._enforce_active_lock_if_unlocked(now_mono)
                 return self.get_status(local_dt=local_dt)
 
             idle_sec, sess_locked = self._sample_activity(now_mono)
@@ -787,6 +845,8 @@ class TimeEnforcer:
                             "quota_exceeded",
                         )
                         self._persist_state(force=True)
+                if self._locked and self._lock_source == "quota":
+                    self._enforce_active_lock_if_unlocked(now_mono)
             else:
                 self._grace_started_mono = None
                 if self._lock_source == "quota":

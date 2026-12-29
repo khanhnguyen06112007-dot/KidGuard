@@ -432,6 +432,8 @@ class TrayController:
         request_poll_interval_sec: float = 10.0,
         idle_fn: Callable[[], float] = get_system_idle_seconds,
         session_locked_fn: Callable[[], bool] = is_session_locked,
+        lock_workstation_fn: Callable[[], Any] | None = None,
+        lock_retry_interval_sec: float = 2.5,
         on_status: Callable[[dict[str, Any]], None] | None = None,
         on_notification: Callable[[dict[str, Any]], None] | None = None,
         on_request_feedback: Callable[[dict[str, Any]], None] | None = None,
@@ -443,6 +445,9 @@ class TrayController:
         self.request_poll_interval_sec = max(0.05, float(request_poll_interval_sec))
         self._idle_fn = idle_fn
         self._session_locked_fn = session_locked_fn
+        self._lock_workstation_fn = lock_workstation_fn
+        self.lock_retry_interval_sec = max(0.2, float(lock_retry_interval_sec))
+        self._last_lock_enforced_mono: float = -9999.0
         self.on_status = on_status
         self.on_notification = on_notification
         self.on_request_feedback = on_request_feedback
@@ -501,6 +506,7 @@ class TrayController:
             "status": None,
             "notifications": [],
             "request_feedback": [],
+            "lock_enforced": False,
         }
 
         try:
@@ -517,6 +523,22 @@ class TrayController:
             self._last_status = status
             result["status"] = status
             result["connected"] = True
+            tinfo = status.get("time") if isinstance(status, dict) else None
+            is_locked_policy = bool(isinstance(tinfo, dict) and tinfo.get("locked"))
+            if is_locked_policy:
+                if (
+                    self._lock_workstation_fn is not None
+                    and not self._safe_session_locked()
+                    and (now_mono - self._last_lock_enforced_mono) >= self.lock_retry_interval_sec
+                ):
+                    self._last_lock_enforced_mono = now_mono
+                    try:
+                        self._lock_workstation_fn()
+                        result["lock_enforced"] = True
+                    except Exception as exc:
+                        logger.warning("Không khóa được phiên người dùng từ Tray UI: %s", exc)
+            else:
+                self._last_lock_enforced_mono = -9999.0
             self._set_connected(True, "Đã kết nối OGK-Agent Service.")
             if self.on_status is not None:
                 self.on_status(status)

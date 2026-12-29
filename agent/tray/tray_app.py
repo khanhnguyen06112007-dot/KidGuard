@@ -21,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agent.service.time_enforcer import lock_active_user_session
 from agent.tray.dialogs import (
     PALETTE,
     _center_window,
@@ -172,8 +173,9 @@ class KidGuardTrayApp:
         self.controller = TrayController(
             self.ipc_client,
             heartbeat_interval_sec=5.0,
-            poll_interval_sec=2.0,
+            poll_interval_sec=1.0,
             request_poll_interval_sec=8.0,
+            lock_workstation_fn=lock_active_user_session,
             on_status=lambda st: self._ui_queue.put(("status", st)),
             on_notification=lambda n: self._ui_queue.put(("notification", n)),
             on_request_feedback=lambda fb: self._ui_queue.put(("request_feedback", fb)),

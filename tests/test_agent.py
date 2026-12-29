@@ -671,3 +671,119 @@ def test_n6_ipc_bearer_auth_f5_anti_stealth_service_stop_and_install_dry_run(
         assert rt2.is_running is False and rt2.stop_reason == "tray_ui_heartbeat_timeout"
     finally:
         rt2.stop()
+
+
+def test_n3_lock_persistence_relock_and_tray_session1_enforcement(
+    tmp_path: Path,
+) -> None:
+    """[N3/F1] Khóa lặp lại khi bấm Khóa ngay, tự khóa lại nếu mở khóa sớm, và Tray UI Session 1."""
+    from agent.tray.ipc_client import IPCClient, TrayController
+
+    store = LocalStore(tmp_path / "relock.db")
+    try:
+        mono = [100.0]
+        wall = [datetime(2026, 12, 29, 10, 0, 0).astimezone()]
+        sess_locked = [False]
+        locks: list[float] = []
+
+        enforcer = TimeEnforcer(
+            store=store,
+            policy_rules=default_policy_rules("6-11"),
+            lock_fn=lambda: locks.append(mono[0]),
+            idle_fn=lambda: 0.0,
+            session_locked_fn=lambda: sess_locked[0],
+            monotonic_fn=lambda: mono[0],
+            local_now_fn=lambda: wall[0],
+            relock_cooldown_sec=3.0,
+        )
+
+        # Bấm khóa lần 1 và lần 2 liên tiếp đều phải gọi lock_fn (force_lock=True)
+        enforcer.trigger_manual_lock()
+        assert len(locks) == 1
+        enforcer.trigger_manual_lock()
+        assert len(locks) == 2
+
+        # Đã khóa Windows -> tick() không gọi khóa lặp
+        sess_locked[0] = True
+        mono[0] = 110.0
+        enforcer.tick()
+        assert len(locks) == 2
+
+        # Phiên Windows bị mở khóa sớm khi vẫn đang manual lock: đã quá cooldown từ lần khóa 100s -> khóa lại ngay
+        sess_locked[0] = False
+        mono[0] = 111.0
+        enforcer.tick()
+        assert len(locks) == 3
+
+        # Trong cooldown (112 - 111 < 3s) -> không gọi lặp; quá cooldown (115 - 111 >= 3s) -> khóa lại
+        mono[0] = 112.0
+        enforcer.tick()
+        assert len(locks) == 3
+        mono[0] = 115.0
+        enforcer.tick()
+        assert len(locks) == 4
+
+        # Phụ huynh mở khóa -> không còn tự khóa lại
+        enforcer.trigger_unlock()
+        mono[0] = 125.0
+        enforcer.tick()
+        assert len(locks) == 4
+    finally:
+        store.close()
+
+    # Tray UI (Session 1) nhận trạng thái locked qua IPC và tự khóa / khóa lại cho tới khi unlock
+    port = _free_port()
+    cfg = AgentConfig.from_env(
+        env_file=None,
+        environ={"KIDGUARD_AGENT_DATA_DIR": str(tmp_path / "tray_lock"), "OGK_IPC_PORT": str(port)},
+    )
+    rt = OGKAgentRuntime(
+        config=cfg,
+        enable_dns=False,
+        enable_ws=False,
+        enable_ipc=True,
+        enforce_f5=False,
+        enforce_tick_sec=0.05,
+    )
+    rt.time_enforcer._lock_fn = lambda: None
+    rt.start()
+    try:
+        tray_locks: list[int] = []
+        tray_sess_locked = [False]
+        with IPCClient(
+            host="127.0.0.1",
+            port=port,
+            token_path=rt.ipc_token_path,
+        ) as ipc:
+            ctrl = TrayController(
+                ipc,
+                heartbeat_interval_sec=0.5,
+                poll_interval_sec=0.1,
+                request_poll_interval_sec=60.0,
+                session_locked_fn=lambda: tray_sess_locked[0],
+                lock_workstation_fn=lambda: tray_locks.append(1),
+                lock_retry_interval_sec=0.2,
+            )
+            rt.handle_command("lock_now", {})
+            res1 = ctrl.poll_once()
+            assert res1["lock_enforced"] is True and len(tray_locks) == 1
+
+            # Khi Windows đã khóa -> không gọi lặp
+            tray_sess_locked[0] = True
+            time.sleep(0.25)
+            res2 = ctrl.poll_once()
+            assert res2["lock_enforced"] is False and len(tray_locks) == 1
+
+            # Mở khóa sớm khi Service vẫn locked -> quá cooldown sẽ khóa lại
+            tray_sess_locked[0] = False
+            time.sleep(0.25)
+            res3 = ctrl.poll_once()
+            assert res3["lock_enforced"] is True and len(tray_locks) == 2
+
+            # Phụ huynh gửi unlock -> dừng khóa lại
+            rt.handle_command("unlock", {})
+            time.sleep(0.25)
+            res4 = ctrl.poll_once()
+            assert res4["lock_enforced"] is False and len(tray_locks) == 2
+    finally:
+        rt.stop()

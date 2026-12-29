@@ -56,7 +56,11 @@ from agent.service.sync_client import (
     SyncClient,
     load_pinning_metadata,
 )
-from agent.service.time_enforcer import TimeEnforcer
+from agent.service.time_enforcer import (
+    TimeEnforcer,
+    is_running_in_session_zero,
+    lock_active_user_session,
+)
 from shared.constants import default_policy_rules
 
 logger = logging.getLogger("ogk_agent.service")
@@ -139,6 +143,7 @@ class OGKAgentRuntime:
             store=self.store,
             policy_rules=initial_rules,
             policy_id=initial_policy_id,
+            lock_fn=self._lock_user_session,
             on_notification=self.push_notification,
         )
         self.app_controller = AppController(
@@ -172,6 +177,24 @@ class OGKAgentRuntime:
         self._stop_reason: str = ""
         self._last_sync_mono: float = 0.0
         self._last_enforce_mono: float = time.monotonic()
+
+    def _lock_user_session(self) -> dict[str, Any]:
+        """Ủy quyền khóa màn hình cho Tray UI ở Session 1 khi Tray đang sống (tránh màn hình đen WTS)."""
+        wd = self.tray_watchdog.status()
+        age = wd.get("last_heartbeat_age_sec")
+        tray_alive = (
+            bool(wd.get("tray_visible"))
+            and bool(wd.get("heartbeat_received"))
+            and age is not None
+            and float(age) < float(wd["heartbeat_timeout_sec"])
+        )
+        if is_running_in_session_zero() and tray_alive:
+            return {
+                "ok": True,
+                "method": "delegated_to_tray_session1",
+                "nt6_os_emergency_preserved": True,
+            }
+        return lock_active_user_session()
 
     def _build_default_sync_client(self) -> SyncClient | None:
         pin_sha = self.config.server_cert_sha256
